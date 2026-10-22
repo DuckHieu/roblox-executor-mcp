@@ -77,7 +77,20 @@ export async function POST(
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<void> {
-  const body = await readJsonBody<unknown>(req);
+  let body: unknown;
+  try {
+    body = await readJsonBody<unknown>(req, 1024 * 1024);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      jsonRpcError(res, 413, "Request body too large.");
+      return;
+    }
+    if (error instanceof SyntaxError) {
+      jsonRpcError(res, 400, "Invalid JSON.");
+      return;
+    }
+    throw error;
+  }
   const requestedSessionId = sessionId(req);
   const existing = requestedSessionId ? sessions.get(requestedSessionId) : undefined;
   if (existing) {

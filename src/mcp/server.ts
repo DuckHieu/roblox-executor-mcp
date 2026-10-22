@@ -22,7 +22,7 @@ export function createMcpServer(serverName = SERVER_NAME): McpServer {
       description:
         "Expose MCP tools for inspecting, executing Luau in, and interacting with connected Roblox game clients. Dashboard: http://localhost:16384/.",
     },
-    { instructions: INSTRUCTIONS }
+    { instructions: INSTRUCTIONS, maxToolInputElements: 10_000 }
   );
   registerAllTools(server);
   return server;

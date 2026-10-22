@@ -36,13 +36,15 @@ Call `list-clients` to get connected client IDs, then pass `clientId` on Roblox 
 
 Calls targeting different clients can run concurrently. `set-active-client` sets a default for your MCP session only; an explicit `clientId` overrides it for one call without changing that default. A disconnected or invalid target returns an error instead of switching to another client. Single-client use still works without selecting a target. OS window tools use `pid` rather than `clientId`.
 
+MCP HTTP requests are limited to 1 MiB. Tool arguments are limited to 10,000 array elements and object keys combined. Requests over these limits are rejected before tool validation.
+
 ## Tutorial
 
 [![roblox-executor-mcp installation guide](http://img.youtube.com/vi/Tcy5RNf1TRc/0.jpg)](https://youtube.com/watch?v=Tcy5RNf1TRc)
 
 ## Prerequisites
 
-- **Node.js** ≥ 18
+- **Node.js** 22.23.4+, 24.22.1+, or 26.12.1+ within those release lines. Node.js 24.22.1 is pinned in `.nvmrc`. These versions include the [October 2026 security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases).
 - **Bun** ≥ 1.3 for the interactive OpenTUI harness installer
 - **A Roblox executor** that supports `loadstring`, `request`, and (preferably) `WebSocket`
 
