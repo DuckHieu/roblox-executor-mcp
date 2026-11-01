@@ -75,7 +75,7 @@ interface SemanticVectorSession {
 }
 
 const vectorSessionsByKey: Map<string, SemanticVectorSession> = new Map();
-const sourceChunkTemplatesByHash: Map<string, SourceChunkTemplate[]> = new Map();
+const chunkTemplatesByScript: WeakMap<StoredScriptSource, SourceChunkTemplate[]> = new WeakMap();
 const inFlightEmbeddingsByKey: Map<string, Promise<number[]>> = new Map();
 
 function sessionKey(index: ScriptSourceIndex, settings: SemanticSettings): string {
@@ -94,12 +94,10 @@ function chunkId(script: StoredScriptSource, startLine: number, endLine: number)
 }
 
 function chunkTemplatesForSource(script: StoredScriptSource): SourceChunkTemplate[] {
-  const cacheKey = `${script.sourceHash}:${script.path}`;
-  const cached = sourceChunkTemplatesByHash.get(cacheKey);
+  const cached = chunkTemplatesByScript.get(script);
   if (cached) return cached;
-
   const chunks = buildSemanticChunkTemplates(script);
-  sourceChunkTemplatesByHash.set(cacheKey, chunks);
+  chunkTemplatesByScript.set(script, chunks);
   return chunks;
 }
 
