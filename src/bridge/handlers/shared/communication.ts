@@ -25,7 +25,6 @@ export function setInstanceRole(role: InstanceRole): void {
 
 // ─── Primary-mode routing state ───────────────────────────────────────────────
 export const httpResponseResolvers: Map<string, ResponseResolver> = new Map();
-export const requestToClientId: Map<string, string> = new Map();
 
 export const relayClients: Set<WebSocket> = new Set();
 export const relayRequestOrigin: Map<string, WebSocket> = new Map();
@@ -44,7 +43,6 @@ export function setRelaySocket(ws: WebSocket | null): void {
 
 export function resetPrimaryState(): void {
   httpResponseResolvers.clear();
-  requestToClientId.clear();
   relayClients.clear();
   relayRequestOrigin.clear();
 }
@@ -137,7 +135,6 @@ export function SendArbitraryDataToClient(
   const requestId = id ?? crypto.randomUUID();
   const message = { id: requestId, ...data, type };
 
-  requestToClientId.set(requestId, target.clientId);
   SendToClient(target, JSON.stringify(message));
 
   return requestId;
@@ -152,7 +149,6 @@ export function handleRobloxResponse(data: RobloxResponse): void {
   if (originRelay && originRelay.readyState === WebSocket.OPEN) {
     originRelay.send(JSON.stringify(data));
     relayRequestOrigin.delete(data.id);
-    requestToClientId.delete(data.id);
     return;
   }
   relayRequestOrigin.delete(data.id);
@@ -163,5 +159,4 @@ export function handleRobloxResponse(data: RobloxResponse): void {
     resolver(data);
     httpResponseResolvers.delete(data.id);
   }
-  requestToClientId.delete(data.id);
 }
