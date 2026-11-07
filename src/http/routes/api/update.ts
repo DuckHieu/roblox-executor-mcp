@@ -203,18 +203,22 @@ export async function POST(
     };
     await writeUpdateStatus(initialStatus);
 
+    const workerArgs = [
+      WORKER_PATH,
+      "--run-id",
+      runId,
+      "--core-pid",
+      String(process.pid),
+      "--core-instance-id",
+      coreInstanceId,
+      ...(action === "restart" ? ["--restart-only"] : []),
+    ];
+    const escapeServiceCgroup = process.platform === "linux" && Boolean(process.env.INVOCATION_ID);
     const child = spawn(
-      process.execPath,
-      [
-        WORKER_PATH,
-        "--run-id",
-        runId,
-        "--core-pid",
-        String(process.pid),
-        "--core-instance-id",
-        coreInstanceId,
-        ...(action === "restart" ? ["--restart-only"] : []),
-      ],
+      escapeServiceCgroup ? "systemd-run" : process.execPath,
+      escapeServiceCgroup
+        ? ["--user", "--scope", "--collect", "--quiet", `--unit=roblox-mcp-update-${runId}`, "--", process.execPath, ...workerArgs]
+        : workerArgs,
       {
         cwd: REPO_ROOT,
         detached: true,
