@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -5,6 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import {
   DECOMPILER_CONFIG_DIR,
   FISSION_LOCAL_ENDPOINT,
@@ -16,6 +18,7 @@ import {
 } from "../../../../decompiler/settings.js";
 import { readJsonBody } from "../../../body.js";
 import { startManagedLocalProvider } from "../../../../decompiler/local-provider-process.js";
+import { stopManagedLocalProvider } from "../../../../decompiler/local-process-lifetime.js";
 
 const SETUP_ROOT = path.join(DECOMPILER_CONFIG_DIR, "decompilers");
 const DECOMPILER_INSTALLS_PATH = path.join(DECOMPILER_CONFIG_DIR, "decompiler-installs.json");
@@ -491,7 +494,6 @@ async function chooseSetupPort(options: {
     const statusUrl = providerStatusUrl(options.provider, explicitPort);
     if (isInstalled && await httpReady(statusUrl)) {
       options.logs.push(`Existing ${options.provider} install record is already running at ${providerDecompileEndpoint(options.provider, explicitPort)}.`);
-      options.logs.push("Not starting another copy.");
       return { ok: true, port: explicitPort, alreadyRunning: true };
     }
 
@@ -525,7 +527,6 @@ async function chooseSetupPort(options: {
   if (isInstalled) {
     if (await httpReady(providerStatusUrl(options.provider, options.preferredPort))) {
       options.logs.push(`Existing ${options.provider} install record is already running at ${providerDecompileEndpoint(options.provider, options.preferredPort)}.`);
-      options.logs.push("Not starting another copy.");
       return { ok: true, port: options.preferredPort, alreadyRunning: true };
     }
     if (!(await localPortAvailable(options.preferredPort))) {
@@ -712,27 +713,9 @@ function downloadFile(url: string, target: string): Promise<void> {
           return;
         }
 
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        const tempTarget = `${target}.download`;
-        const file = fs.createWriteStream(tempTarget, { mode: 0o755 });
-        response.pipe(file);
-        file.on("finish", () => {
-          file.close(() => {
-            fs.rename(tempTarget, target, (error) => {
-              if (error) {
-                reject(error);
-                return;
-              }
-              resolve();
-            });
-          });
-        });
-        file.on("error", (error) => {
-          file.close(() => {
-            fs.rm(tempTarget, { force: true }, () => undefined);
-            reject(error);
-          });
-        });
+        fsp.mkdir(path.dirname(target), { recursive: true })
+          .then(() => pipeline(response, fs.createWriteStream(target, { mode: 0o755 })))
+          .then(() => resolve(), reject);
       });
       req.on("error", reject);
       req.setTimeout(120000, () => {
@@ -744,153 +727,24 @@ function downloadFile(url: string, target: string): Promise<void> {
   });
 }
 
-async function setupShiny(configuredEndpoint?: string): Promise<SetupResponse> {
-  const provider: SetupProviderId = "shiny";
-  const logs: string[] = [];
-  const runtime = runtimeForProvider(provider);
-  const preferredPort = runtime.preferredPort;
-  const installPath = runtime.installPath;
-  const fallbackEndpoint = runtime.endpoint(preferredPort);
-  const asset = shinyAsset();
-  if (!asset) {
-    return {
-      ok: false,
-      provider,
-      endpoint: fallbackEndpoint,
-      repoPath: installPath,
-      output: "",
-      error: `Shiny latest release does not publish a binary for ${process.platform}/${process.arch}.`,
-    };
-  }
-
-  const binaryPath = path.join(installPath, asset.name);
-  const logPath = runtime.logPath;
-  const installRecord = await readInstallRecord(provider);
-  let activeBinaryPath = binaryPath;
-  let downloadSucceeded = false;
-
-  if (installRecord) logs.push(`Existing Shiny install record found at ${DECOMPILER_INSTALLS_PATH}`);
-  logs.push(`Downloading ${asset.url}`);
+async function binaryHash(file: string): Promise<string | null> {
+  const hash = createHash("sha256");
   try {
-    await downloadFile(asset.url, binaryPath);
-    await fsp.chmod(binaryPath, 0o755).catch(() => undefined);
-    downloadSucceeded = true;
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    return hash.digest("hex");
   } catch (error) {
-    if (!installRecord) {
-      return {
-        ok: false,
-        provider,
-        endpoint: fallbackEndpoint,
-        repoPath: installPath,
-        binaryPath,
-        output: logs.join("\n\n"),
-        error: error instanceof Error ? error.message : "Failed to download Shiny release asset.",
-      };
-    }
-    const message = error instanceof Error ? error.message : "Failed to download Shiny release asset.";
-    logs.push(`Download failed: ${message}`);
-    logs.push(`Using manifest install ${installRecord.binaryPath}`);
-    activeBinaryPath = installRecord.binaryPath;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
-
-  const portChoice = await chooseSetupPort({
-    provider,
-    preferredPort,
-    configuredEndpoint,
-    installRecord,
-    logs,
-  });
-  if (!portChoice.ok) {
-    if (downloadSucceeded) {
-      const recordPort = loopbackPortFromEndpoint(portChoice.endpoint ?? fallbackEndpoint, preferredPort) ?? preferredPort;
-      await writeInstallRecord(
-        installRecordForRuntime({
-          provider,
-          runtime,
-          asset,
-          binaryPath: activeBinaryPath,
-          endpoint: runtime.endpoint(recordPort),
-          port: recordPort,
-          previous: installRecord,
-        })
-      );
-    }
-    return {
-      ok: false,
-      provider,
-      endpoint: portChoice.endpoint ?? fallbackEndpoint,
-      repoPath: installPath,
-      binaryPath,
-      output: logs.join("\n\n"),
-      error: portChoice.error,
-    };
-  }
-
-  const port = portChoice.port;
-  const endpoint = runtime.endpoint(port);
-  const statusUrl = providerStatusUrl(provider, port);
-  const args = ["serve", "--port", String(port)];
-  const nextRecord = downloadSucceeded
-    ? installRecordForRuntime({ provider, runtime, asset, binaryPath: activeBinaryPath, endpoint, port, previous: installRecord })
-    : installRecord
-      ? updateInstallRecordEndpoint(installRecord, endpoint, port)
-      : null;
-
-  if (portChoice.alreadyRunning) {
-    if (nextRecord) await writeInstallRecord(nextRecord);
-    return {
-      ok: true,
-      provider,
-      endpoint,
-      repoPath: installPath,
-      binaryPath: activeBinaryPath,
-      runCommand: displayCommand(activeBinaryPath, args),
-      logPath,
-      alreadyRunning: true,
-      started: false,
-      output: logs.join("\n\n"),
-      error: null,
-    };
-  }
-
-  if (!(await pathExists(activeBinaryPath))) {
-    return {
-      ok: false,
-      provider,
-      endpoint,
-      repoPath: installPath,
-      binaryPath: activeBinaryPath,
-      output: logs.join("\n\n"),
-      error: `Local decompiler install record exists at ${DECOMPILER_INSTALLS_PATH}, but the binary is missing. Run setup again to repair it.`,
-    };
-  }
-
-  startManagedLocalProvider({ provider, file: activeBinaryPath, args, cwd: installPath, logPath });
-  const ready = await waitForHttpReady(statusUrl);
-  if (nextRecord) await writeInstallRecord(nextRecord);
-  return {
-    ok: ready,
-    provider,
-    endpoint,
-    repoPath: installPath,
-    binaryPath: activeBinaryPath,
-    runCommand: displayCommand(activeBinaryPath, args),
-    logPath,
-    alreadyRunning: false,
-    started: ready,
-    output: logs.join("\n\n"),
-    error: ready ? null : `Shiny downloaded, but the local server did not answer on port ${port}. Check ${logPath}.`,
-  };
 }
 
-async function setupFission(configuredEndpoint?: string): Promise<SetupResponse> {
-  const provider: SetupProviderId = "fission";
+async function setupProvider(provider: SetupProviderId, configuredEndpoint?: string): Promise<SetupResponse> {
   const logs: string[] = [];
   const runtime = runtimeForProvider(provider);
   const preferredPort = runtime.preferredPort;
   const installPath = runtime.installPath;
   const fallbackEndpoint = runtime.endpoint(preferredPort);
-  const asset = fissionAsset();
+  const asset = provider === "shiny" ? shinyAsset() : fissionAsset();
   if (!asset) {
     return {
       ok: false,
@@ -898,128 +752,142 @@ async function setupFission(configuredEndpoint?: string): Promise<SetupResponse>
       endpoint: fallbackEndpoint,
       repoPath: installPath,
       output: "",
-      error: `Fission latest release does not publish a server binary for ${process.platform}/${process.arch}.`,
+      error: runtime.unsupportedError,
     };
   }
 
   const binaryPath = path.join(installPath, asset.name);
+  const downloadPath = `${binaryPath}.${randomUUID()}.download`;
   const logPath = runtime.logPath;
   const installRecord = await readInstallRecord(provider);
   let activeBinaryPath = binaryPath;
   let downloadSucceeded = false;
 
-  if (installRecord) logs.push(`Existing Fission install record found at ${DECOMPILER_INSTALLS_PATH}`);
-  logs.push(`Downloading ${asset.url}`);
   try {
-    await downloadFile(asset.url, binaryPath);
-    await fsp.chmod(binaryPath, 0o755).catch(() => undefined);
-    downloadSucceeded = true;
-  } catch (error) {
-    if (!installRecord) {
+    if (installRecord) logs.push(`Existing ${provider} install record found at ${DECOMPILER_INSTALLS_PATH}`);
+    logs.push(`Downloading ${asset.url}`);
+    try {
+      await downloadFile(asset.url, downloadPath);
+      await fsp.chmod(downloadPath, 0o755);
+      downloadSucceeded = true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : `Failed to download ${provider} release asset.`;
+      if (!installRecord) {
+        return {
+          ok: false,
+          provider,
+          endpoint: fallbackEndpoint,
+          repoPath: installPath,
+          binaryPath,
+          output: logs.join("\n\n"),
+          error: message,
+        };
+      }
+      logs.push(`Download failed: ${message}`);
+      logs.push(`Using manifest install ${installRecord.binaryPath}`);
+      activeBinaryPath = installRecord.binaryPath;
+    }
+
+    const portChoice = await chooseSetupPort({ provider, preferredPort, configuredEndpoint, installRecord, logs });
+    if (!portChoice.ok) {
       return {
         ok: false,
         provider,
-        endpoint: fallbackEndpoint,
+        endpoint: portChoice.endpoint ?? fallbackEndpoint,
         repoPath: installPath,
-        binaryPath,
+        binaryPath: activeBinaryPath,
         output: logs.join("\n\n"),
-        error: error instanceof Error ? error.message : "Failed to download Fission release asset.",
+        error: portChoice.error,
       };
     }
-    const message = error instanceof Error ? error.message : "Failed to download Fission release asset.";
-    logs.push(`Download failed: ${message}`);
-    logs.push(`Using manifest install ${installRecord.binaryPath}`);
-    activeBinaryPath = installRecord.binaryPath;
-  }
 
-  const portChoice = await chooseSetupPort({
-    provider,
-    preferredPort,
-    configuredEndpoint,
-    installRecord,
-    logs,
-  });
-  if (!portChoice.ok) {
+    const port = portChoice.port;
+    const endpoint = runtime.endpoint(port);
+    const args = runtime.args(port);
+    let alreadyRunning = portChoice.alreadyRunning;
     if (downloadSucceeded) {
-      const recordPort = loopbackPortFromEndpoint(portChoice.endpoint ?? fallbackEndpoint, preferredPort) ?? preferredPort;
-      await writeInstallRecord(
-        installRecordForRuntime({
-          provider,
-          runtime,
-          asset,
-          binaryPath: activeBinaryPath,
-          endpoint: runtime.endpoint(recordPort),
-          port: recordPort,
-          previous: installRecord,
-        })
-      );
+      const installedBinaryPath = installRecord?.binaryPath ?? binaryPath;
+      const [installedHash, downloadedHash] = await Promise.all([
+        binaryHash(installedBinaryPath), binaryHash(downloadPath),
+      ]);
+      if (installedHash === downloadedHash) {
+        activeBinaryPath = installedBinaryPath;
+        logs.push("Latest release has the same SHA-256 hash; keeping the installed binary.");
+      } else {
+        if (alreadyRunning) {
+          logs.push(`Release SHA-256 hash changed; restarting ${provider} on port ${port}.`);
+          if (!stopManagedLocalProvider(installedBinaryPath, port) || !(await localPortAvailable(port))) {
+            return {
+              ok: false,
+              provider,
+              endpoint,
+              repoPath: installPath,
+              binaryPath: installedBinaryPath,
+              output: logs.join("\n\n"),
+              error: `Could not stop the managed ${provider} server on port ${port}. Stop it manually and run setup again.`,
+            };
+          }
+          alreadyRunning = false;
+        }
+        await fsp.rename(downloadPath, binaryPath);
+      }
     }
-    return {
-      ok: false,
-      provider,
-      endpoint: portChoice.endpoint ?? fallbackEndpoint,
-      repoPath: installPath,
-      binaryPath,
-      output: logs.join("\n\n"),
-      error: portChoice.error,
-    };
-  }
 
-  const port = portChoice.port;
-  const endpoint = runtime.endpoint(port);
-  const statusUrl = providerStatusUrl(provider, port);
-  const args = runtime.args(port);
-  const nextRecord = downloadSucceeded
-    ? installRecordForRuntime({ provider, runtime, asset, binaryPath: activeBinaryPath, endpoint, port, previous: installRecord })
-    : installRecord
-      ? updateInstallRecordEndpoint(installRecord, endpoint, port)
-      : null;
+    const nextRecord = downloadSucceeded
+      ? installRecordForRuntime({ provider, runtime, asset, binaryPath: activeBinaryPath, endpoint, port, previous: installRecord })
+      : installRecord
+        ? updateInstallRecordEndpoint(installRecord, endpoint, port)
+        : null;
 
-  if (portChoice.alreadyRunning) {
+    if (alreadyRunning) {
+      logs.push("Not starting another copy.");
+      if (nextRecord) await writeInstallRecord(nextRecord);
+      return {
+        ok: true,
+        provider,
+        endpoint,
+        repoPath: installPath,
+        binaryPath: activeBinaryPath,
+        runCommand: displayCommand(activeBinaryPath, args),
+        logPath,
+        alreadyRunning: true,
+        started: false,
+        output: logs.join("\n\n"),
+        error: null,
+      };
+    }
+
+    if (!(await pathExists(activeBinaryPath))) {
+      return {
+        ok: false,
+        provider,
+        endpoint,
+        repoPath: installPath,
+        binaryPath: activeBinaryPath,
+        output: logs.join("\n\n"),
+        error: `Local decompiler install record exists at ${DECOMPILER_INSTALLS_PATH}, but the binary is missing. Run setup again to repair it.`,
+      };
+    }
+
+    startManagedLocalProvider({ provider, file: activeBinaryPath, args, cwd: installPath, logPath });
+    const ready = await waitForHttpReady(providerStatusUrl(provider, port));
     if (nextRecord) await writeInstallRecord(nextRecord);
     return {
-      ok: true,
+      ok: ready,
       provider,
       endpoint,
       repoPath: installPath,
       binaryPath: activeBinaryPath,
       runCommand: displayCommand(activeBinaryPath, args),
       logPath,
-      alreadyRunning: true,
-      started: false,
+      alreadyRunning: false,
+      started: ready,
       output: logs.join("\n\n"),
-      error: null,
+      error: ready ? null : `${provider} downloaded, but the local server did not answer on port ${port}. Check ${logPath}.`,
     };
+  } finally {
+    await fsp.rm(downloadPath, { force: true });
   }
-
-  if (!(await pathExists(activeBinaryPath))) {
-    return {
-      ok: false,
-      provider,
-      endpoint,
-      repoPath: installPath,
-      binaryPath: activeBinaryPath,
-      output: logs.join("\n\n"),
-      error: `Local decompiler install record exists at ${DECOMPILER_INSTALLS_PATH}, but the binary is missing. Run setup again to repair it.`,
-    };
-  }
-
-  startManagedLocalProvider({ provider, file: activeBinaryPath, args, cwd: installPath, logPath });
-  const ready = await waitForHttpReady(statusUrl);
-  if (nextRecord) await writeInstallRecord(nextRecord);
-  return {
-    ok: ready,
-    provider,
-    endpoint,
-    repoPath: installPath,
-    binaryPath: activeBinaryPath,
-    runCommand: displayCommand(activeBinaryPath, args),
-    logPath,
-    alreadyRunning: false,
-    started: ready,
-    output: logs.join("\n\n"),
-    error: ready ? null : `Fission downloaded, but the local server did not answer on port ${port}. Check ${logPath}.`,
-  };
 }
 
 export async function POST(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1037,13 +905,13 @@ export async function POST(req: IncomingMessage, res: ServerResponse): Promise<v
   }
 
   if (body.provider === "shiny") {
-    const result = await setupShiny(await configuredEndpointForProvider("shiny", body.endpoint));
+    const result = await setupProvider("shiny", await configuredEndpointForProvider("shiny", body.endpoint));
     json(res, result.ok ? 200 : 500, result);
     return;
   }
 
   if (body.provider === "fission") {
-    const result = await setupFission(await configuredEndpointForProvider("fission", body.endpoint));
+    const result = await setupProvider("fission", await configuredEndpointForProvider("fission", body.endpoint));
     json(res, result.ok ? 200 : 500, result);
     return;
   }

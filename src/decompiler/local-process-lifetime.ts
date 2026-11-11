@@ -195,6 +195,27 @@ export function releaseProcessLease(
   return shutdownManagedProvidersIfNoLeases(paths, operations, terminationPolicy);
 }
 
+export function stopManagedLocalProvider(
+  binaryPath: string,
+  port: number,
+  paths: LifetimePaths = LOCAL_PROCESS_LIFETIME_PATHS,
+  operations: ProcessOperations = DEFAULT_PROCESS_OPERATIONS,
+  terminationPolicy: TerminationPolicy = DEFAULT_TERMINATION_POLICY
+): boolean {
+  return withLifetimeLock(paths, () => {
+    const providers = readTrackedProcesses(paths.providers, operations).filter((tracked) =>
+      path.resolve(tracked.commandToken) === path.resolve(binaryPath) &&
+      Number(tracked.commandLine.match(/(?:^|\s)--port(?:=|\s+)(\d+)(?=\s|$)/)?.[1]) === port
+    );
+    if (providers.length === 0) return false;
+    for (const provider of providers) {
+      if (!terminateTrackedProcess(provider, operations, terminationPolicy)) return false;
+      fs.rmSync(provider.file, { force: true });
+    }
+    return true;
+  });
+}
+
 export function shutdownManagedProvidersIfNoLeases(
   paths: LifetimePaths = LOCAL_PROCESS_LIFETIME_PATHS,
   operations: ProcessOperations = DEFAULT_PROCESS_OPERATIONS,

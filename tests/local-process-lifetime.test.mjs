@@ -11,6 +11,7 @@ import {
   publishTrackedProcess,
   registrationIntentDirectory,
   releaseProcessLease,
+  stopManagedLocalProvider,
   trackLocalDecompilerProcess,
 } from "../dist/decompiler/local-process-lifetime.js";
 
@@ -38,6 +39,47 @@ function fakeOperations(processes, behavior = {}) {
     wait() {},
   };
 }
+
+test("an update stops only the tracked binary on its configured port", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-update-stop-"));
+  const paths = { leases: path.join(root, "leases"), providers: path.join(root, "providers") };
+  const processes = new Map([
+    [201, { commandLine: "/managed/fission --port 3004 --max-timeout 30", startToken: "201" }],
+    [202, { commandLine: "/managed/fission --port 3005", startToken: "202" }],
+    [203, { commandLine: "/other/fission --port 3004", startToken: "203" }],
+  ]);
+  try {
+    for (const [pid, snapshot] of processes) {
+      publishTrackedProcess(paths.providers, tracked(pid, snapshot.commandLine, pid === 203 ? "/other/fission" : "/managed/fission", snapshot.startToken));
+    }
+    assert.equal(stopManagedLocalProvider("/managed/fission", 3004, paths, fakeOperations(processes), IMMEDIATE_POLICY), true);
+    assert.deepEqual([...processes.keys()], [202, 203]);
+    assert.equal(fs.existsSync(path.join(paths.providers, "201.json")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an update refuses reused PIDs and retains ownership when termination fails", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-update-refuse-"));
+  const paths = { leases: path.join(root, "leases"), providers: path.join(root, "providers") };
+  const processes = new Map([
+    [301, { commandLine: "/managed/fission --port 3004", startToken: "new" }],
+  ]);
+  const terminated = [];
+  const operations = fakeOperations(processes, { onTerminate(pid, force) { terminated.push([pid, force]); } });
+  try {
+    publishTrackedProcess(paths.providers, tracked(301, "/managed/fission --port 3004", "/managed/fission", "old"));
+    assert.equal(stopManagedLocalProvider("/managed/fission", 3004, paths, operations, IMMEDIATE_POLICY), false);
+    assert.deepEqual(terminated, []);
+    publishTrackedProcess(paths.providers, tracked(301, "/managed/fission --port 3004", "/managed/fission", "new"));
+    assert.equal(stopManagedLocalProvider("/managed/fission", 3004, paths, operations, IMMEDIATE_POLICY), false);
+    assert.deepEqual(terminated, [[301, false], [301, true]]);
+    assert.equal(fs.existsSync(path.join(paths.providers, "301.json")), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("the final MCP process lease terminates managed local decompilers", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-lifetime-"));
