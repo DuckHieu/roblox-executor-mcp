@@ -204,7 +204,7 @@ async function findLocalPort(preferredPort: number, logs: string[]): Promise<num
 }
 
 function shinyAsset(): { name: string; url: string } | null {
-  const baseUrl = "https://github.com/rocult/shiny/releases/latest/download";
+  const baseUrl = "https://github.com/ActualMasterOogway/shiny/releases/latest/download";
   if (process.platform === "win32" && process.arch === "x64") {
     return { name: "medal-x86_64.exe", url: `${baseUrl}/medal-x86_64.exe` };
   }
