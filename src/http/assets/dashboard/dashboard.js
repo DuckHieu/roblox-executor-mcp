@@ -210,6 +210,30 @@ const LUACID_OPTION_GROUPS = [
         { key: 'function_line_comments', label: 'Function line comments', desc: 'Appends each function\'s original source definition line.' }
     ] }
 ];
+const COMPOSITE_DEFAULT_OPTIONS = {
+    variableNameStyle: 'preserve',
+    infer: 'basic',
+    decompileTime: false,
+    functionComments: false,
+    conditionalBindings: false,
+    recoverInlinedCalls: 'all',
+    telemetry: true
+};
+const COMPOSITE_OPTION_GROUPS = [
+    { title: 'Naming and types', options: [
+        { key: 'variableNameStyle', label: 'Variable names', type: 'select', choices: [['preserve', 'Preserve'], ['camelCase', 'camelCase'], ['PascalCase', 'PascalCase'], ['snake_case', 'snake_case'], ['SCREAMING_SNAKE_CASE', 'SCREAMING_SNAKE_CASE']], desc: 'Spelling for invented local names.' },
+        { key: 'infer', label: 'Inference', type: 'select', choices: [['off', 'Off'], ['basic', 'Basic'], ['full', 'Full']], desc: 'How much to guess names and types.' }
+    ] },
+    { title: 'Output', options: [
+        { key: 'decompileTime', label: 'Decompile time', desc: 'Adds the time taken to the header comment.' },
+        { key: 'functionComments', label: 'Function comments', desc: 'Name, line and upvalues above each function.' },
+        { key: 'conditionalBindings', label: 'Conditional bindings', desc: 'Prints if local and while local (Luau 0.746+).' },
+        { key: 'recoverInlinedCalls', label: 'Inlined calls', type: 'select', choices: [['all', 'All'], ['pure', 'Only pure']], desc: 'Only pure folds back inlined helpers without side effects.' }
+    ] },
+    { title: 'Privacy', options: [
+        { key: 'telemetry', label: 'Telemetry', desc: 'Lets the server keep bytecode that errors or times out, to fix the decompiler.' }
+    ] }
+];
 const ORACLE_OPTION_GROUPS = [
     { title: 'Naming', options: [
         { key: 'renamingType', label: 'Renaming', type: 'select', optional: true, choices: [['NONE', 'None'], ['UNIQUE', 'Unique'], ['UNIQUE_VALUE_BASED', 'Unique, value based']] }
@@ -248,6 +272,7 @@ const DEFAULT_DECOMPILER_RUNTIME = {
         luaexpert: 10000,
         shiny: 6000,
         luacid: 15000,
+        composite: 15000,
         oracle: 15000,
         konstant: 10000,
         fission: 35000,
@@ -279,6 +304,12 @@ const decompilerProviderUi = {
         description: 'Luacid decompiler with keyless HTTP and paid WebSocket access.',
         purchaseUrl: 'https://luacid.dev/#pricing',
         keySystemUrl: 'https://luacid.dev/getkey'
+    },
+    composite: {
+        label: 'Composite',
+        byline: 'mspaint',
+        description: 'Hosted Composite decompiler with configurable naming and output options.',
+        websiteUrl: 'https://composite.mspaint.cc/'
     },
     oracle: {
         label: 'Oracle',
@@ -3417,6 +3448,8 @@ function openDecompilerProviderModal(id, options = {}) {
         ? oracleProviderModalHtml(provider)
         : id === 'luacid'
             ? luacidProviderModalHtml(provider)
+        : id === 'composite'
+            ? compositeProviderModalHtml(provider)
         : isCustomDecompilerProviderId(id)
             ? customProviderModalHtml(provider)
             : endpointProviderModalHtml(id, provider);
@@ -3492,6 +3525,36 @@ function luacidProviderModalHtml(provider) {
             ${decompilerExtraOptionsHtml('decompilerModalLuacidExtraOptions', decompilerExtraOptions(options, LUACID_OPTION_GROUPS))}
         </div>
         <div class="decompiler-modal-note">Options are sent as Luacid query parameters and WebSocket request options. See <a href="https://luacid.dev/docs/decompile" target="_blank" rel="noreferrer">Luacid docs</a>.</div>
+        <div class="decompiler-modal-footer">
+            <span class="decompiler-modal-note" data-provider-save-status>Saved automatically</span>
+            <button class="modal-btn modal-btn--cancel" type="button" data-action="close-provider-modal">Close</button>
+        </div>
+    `;
+}
+
+function compositeProviderModalHtml(provider) {
+    const maskedKey = provider.apiKey || (provider.apiKeySet ? '••••••••' : '');
+    const options = { ...COMPOSITE_DEFAULT_OPTIONS, ...(provider.options || {}) };
+    return `
+        <div class="settings-field">
+            <label>API key <span class="decompiler-field-hint">Optional</span></label>
+            <input type="password" id="decompilerModalCompositeKey" value="${escapeHtml(maskedKey)}" placeholder="Composite API key">
+        </div>
+        <button class="decompiler-advanced-toggle" type="button" data-action="toggle-provider-advanced">Advanced settings <span>${decompilerAdvancedOpen ? '^' : 'v'}</span></button>
+        <div class="decompiler-advanced-grid" id="decompilerAdvancedFields" ${decompilerAdvancedOpen ? '' : 'hidden'}>
+            <div class="settings-field">
+                <label>Endpoint</label>
+                <input type="url" id="decompilerModalCompositeEndpoint" value="${escapeHtml(provider.endpoint || 'https://composite.mspaint.cc/decompile')}" placeholder="https://composite.mspaint.cc/decompile">
+            </div>
+        </div>
+        <div class="decompiler-option-panel" id="decompilerModalCompositeOptions">
+            <div class="decompiler-option-panel-head">
+                <span>Decompiler options</span>
+                <button class="decompiler-option-reset" type="button" data-action="reset-all-decompiler-options">Reset all</button>
+            </div>
+            ${decompilerOptionGroupsHtml(COMPOSITE_OPTION_GROUPS, options, COMPOSITE_DEFAULT_OPTIONS, 'decompilerModalCompositeOpt_')}
+        </div>
+        <div class="decompiler-modal-note">Options are sent as Composite query parameters. See <a href="${escapeHtml(providerUi('composite').websiteUrl)}" target="_blank" rel="noreferrer">composite.mspaint.cc</a>.</div>
         <div class="decompiler-modal-footer">
             <span class="decompiler-modal-note" data-provider-save-status>Saved automatically</span>
             <button class="modal-btn modal-btn--cancel" type="button" data-action="close-provider-modal">Close</button>
@@ -3918,6 +3981,15 @@ async function saveDecompilerProviderModal(options = {}) {
             if (!options.silent) showToast('Luacid extra options must be a JSON object', 'error');
             return false;
         }
+    } else if (id === 'composite') {
+        const key = ($('decompilerModalCompositeKey')?.value || '').trim();
+        if (!key.startsWith('••')) {
+            provider.apiKey = key;
+            provider.apiKeySet = Boolean(key);
+            provider.apiKeyDirty = true;
+        }
+        provider.endpoint = endpointToMcpHostValue($('decompilerModalCompositeEndpoint')?.value || '') || 'https://composite.mspaint.cc/decompile';
+        provider.options = readDecompilerOptionInputs($('decompilerModalCompositeOptions'));
     } else if (isCustomDecompilerProviderId(id)) {
         let custom;
         try {
@@ -4039,7 +4111,7 @@ $('settingsAddDecompilerMenu').addEventListener('click', (e) => {
     const id = item.dataset.addProvider;
     closeDecompilerAddMenu();
     activateDecompilerProvider(id);
-    if (id === 'oracle' || id === 'luacid' || id === 'fission' || id === 'shiny' || isCustomDecompilerProviderId(id)) {
+    if (id === 'oracle' || id === 'luacid' || id === 'composite' || id === 'fission' || id === 'shiny' || isCustomDecompilerProviderId(id)) {
         openDecompilerProviderModal(id);
         scheduleDecompilerProviderAutoSave(0);
     }

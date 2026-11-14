@@ -9,6 +9,7 @@ export const DECOMPILER_PROVIDER_IDS = [
   "luaexpert",
   "shiny",
   "luacid",
+  "composite",
   "oracle",
   "konstant",
   "fission",
@@ -31,6 +32,7 @@ export interface DecompilerProviderInfo {
     | "plain-base64"
     | "plain-bytecode"
     | "luacid"
+    | "composite"
     | "oracle-json"
     | "fission-json"
     | "configurable";
@@ -139,6 +141,16 @@ export const LUACID_DEFAULT_OPTIONS: Record<string, unknown> = {
   conditional_bindings: "off",
   function_line_comments: false,
 };
+export const COMPOSITE_ENDPOINT = "https://composite.mspaint.cc/decompile";
+export const COMPOSITE_DEFAULT_OPTIONS: Record<string, unknown> = {
+  variableNameStyle: "preserve",
+  infer: "basic",
+  decompileTime: false,
+  functionComments: false,
+  conditionalBindings: false,
+  recoverInlinedCalls: "all",
+  telemetry: true,
+};
 
 export const DECOMPILER_PROVIDER_INFO: DecompilerProviderInfo[] = [
   {
@@ -172,6 +184,14 @@ export const DECOMPILER_PROVIDER_INFO: DecompilerProviderInfo[] = [
     local: false,
     requiresApiKey: false,
     bodyFormat: "luacid",
+  },
+  {
+    id: "composite",
+    label: "Composite",
+    description: "Composite hosted decompiler by mspaint with an optional API key.",
+    local: false,
+    requiresApiKey: false,
+    bodyFormat: "composite",
   },
   {
     id: "oracle",
@@ -236,6 +256,13 @@ const DEFAULT_PROVIDERS: Record<BuiltInDecompilerProviderId, DecompilerProviderS
     version: null,
     options: LUACID_DEFAULT_OPTIONS,
   },
+  composite: {
+    enabled: false,
+    endpoint: COMPOSITE_ENDPOINT,
+    apiKey: "",
+    version: null,
+    options: COMPOSITE_DEFAULT_OPTIONS,
+  },
   oracle: {
     enabled: false,
     endpoint: "https://oracle.mshq.dev/decompile",
@@ -280,6 +307,7 @@ export const DEFAULT_PROVIDER_TIMEOUTS_MS: Record<string, number> = {
   luaexpert: 10000,
   shiny: 6000,
   luacid: 15000,
+  composite: 15000,
   oracle: 15000,
   konstant: 10000,
   fission: 35000,
@@ -299,7 +327,7 @@ export const DEFAULT_DECOMPILER_RUNTIME_SETTINGS: DecompilerRuntimeSettings = {
 };
 
 export const DEFAULT_DECOMPILER_SETTINGS: DecompilerSettings = {
-  providerOrder: ["builtin", "luaexpert", "shiny", "luacid", "oracle", "konstant", "fission", "custom"],
+  providerOrder: ["builtin", "luaexpert", "luacid", "composite", "fission", "shiny", "oracle", "konstant", "custom"],
   providers: DEFAULT_PROVIDERS,
   runtime: DEFAULT_DECOMPILER_RUNTIME_SETTINGS,
 };

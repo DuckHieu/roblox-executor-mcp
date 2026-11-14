@@ -172,6 +172,7 @@ const MOCK_PROVIDER_TIMEOUTS_MS = {
   luaexpert: 10000,
   shiny: 6000,
   luacid: 15000,
+  composite: 15000,
   oracle: 15000,
   konstant: 10000,
   fission: 35000,
@@ -188,7 +189,7 @@ const MOCK_DECOMPILER_RUNTIME = {
   providerTimeoutsMs: MOCK_PROVIDER_TIMEOUTS_MS,
 };
 let mockDecompilerSettings = {
-  providerOrder: ["builtin", "luaexpert", "shiny", "luacid", "oracle", "konstant", "fission"],
+  providerOrder: ["builtin", "luaexpert", "luacid", "composite", "fission", "shiny", "oracle", "konstant"],
   providers: {
     builtin: {
       enabled: true,
@@ -219,6 +220,14 @@ let mockDecompilerSettings = {
       endpoint: "https://api.luacid.dev/decompile",
       version: null,
       options: { transport: "auto", transportExplicit: false },
+      apiKeySet: false,
+      apiKeyMasked: "",
+    },
+    composite: {
+      enabled: false,
+      endpoint: "https://composite.mspaint.cc/decompile",
+      version: null,
+      options: {},
       apiKeySet: false,
       apiKeyMasked: "",
     },
@@ -260,6 +269,7 @@ let mockDecompilerSettings = {
     { id: "luaexpert", label: "lua.expert", local: false, requiresApiKey: false },
     { id: "shiny", label: "Shiny", local: false, requiresApiKey: false },
     { id: "luacid", label: "Luacid", local: false, requiresApiKey: false },
+    { id: "composite", label: "Composite", local: false, requiresApiKey: false },
     { id: "oracle", label: "Oracle", local: false, requiresApiKey: true },
     { id: "konstant", label: "Konstant", local: false, requiresApiKey: false },
     { id: "fission", label: "Fission", local: true, requiresApiKey: false },

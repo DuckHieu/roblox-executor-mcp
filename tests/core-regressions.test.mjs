@@ -973,6 +973,48 @@ test("Fission sends fissionDebugNotes and appends returned notes as a comment", 
   assert.equal(result.source, "-- Decompiled with Fission\nreturn 1\n\n--[=[ Fission debug notes\n[CFA]\n- ]] tricky\n]=]\n");
 });
 
+test("Composite posts base64 bytecode with options as query parameters and reads source", async (t) => {
+  let receivedUrl = "";
+  let receivedInit = null;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    receivedUrl = String(url);
+    receivedInit = init;
+    return new Response(JSON.stringify({ ok: true, source: "return 1\n" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const settings = normalizeDecompilerSettingsInput({
+    providerOrder: ["composite"],
+    providers: {
+      builtin: { enabled: false },
+      luaexpert: { enabled: false },
+      shiny: { enabled: false },
+      luacid: { enabled: false },
+      oracle: { enabled: false },
+      konstant: { enabled: false },
+      fission: { enabled: false },
+      composite: { enabled: true, apiKey: "secret", options: { infer: "full", functionComments: true, telemetry: false } },
+      custom: { enabled: false },
+    },
+    runtime: { adaptiveFallback: false },
+  });
+  const bytecodeBase64 = Buffer.from("x").toString("base64");
+  const result = await decompileBytecode(settings, { bytecodeBase64 });
+  assert.equal(result.ok, true);
+  assert.equal(result.source, "-- Decompiled with Composite\nreturn 1\n");
+  const url = new URL(receivedUrl);
+  assert.equal(url.origin + url.pathname, "https://composite.mspaint.cc/decompile");
+  assert.equal(url.searchParams.get("encoding"), "base64");
+  assert.equal(url.searchParams.get("infer"), "full");
+  assert.equal(url.searchParams.get("functionComments"), "true");
+  assert.equal(url.searchParams.get("telemetry"), "false");
+  assert.equal(receivedInit.body, bytecodeBase64);
+  assert.equal(receivedInit.headers.Authorization, "Bearer secret");
+
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ ok: false, error: "body is not valid base64" }), { status: 400 }));
+  const failed = await decompileBytecode(settings, { bytecodeBase64 });
+  assert.equal(failed.ok, false);
+  assert.match(failed.attempts.join("\n"), /body is not valid base64/);
+});
+
 test("Fission maps documented HTTP errors without treating missing source as success", async (t) => {
   t.mock.method(globalThis, "fetch", async () => {
     return new Response(JSON.stringify({ ok: false, error: "Invalid base64 encoding" }), {

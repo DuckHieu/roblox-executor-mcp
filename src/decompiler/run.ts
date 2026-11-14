@@ -70,6 +70,7 @@ function providerDisplayName(id: DecompilerProviderId, provider: DecompilerProvi
   if (id === "luaexpert") return "lua.expert";
   if (id === "shiny") return provider.options.mode === "hosted" ? "Shiny hosted" : "Shiny";
   if (id === "luacid") return "Luacid";
+  if (id === "composite") return "Composite";
   if (id === "oracle") return "Oracle";
   if (id === "konstant") return "Konstant";
   if (id === "fission") return "Fission";
@@ -613,6 +614,59 @@ async function runLuacid(
   });
 }
 
+function compositeQuery(provider: DecompilerProviderSettings): Record<string, string | number | boolean> {
+  const query: Record<string, string | number | boolean> = { encoding: "base64" };
+  for (const [key, value] of Object.entries(provider.options)) {
+    if (key === "telemetry") {
+      if (value === false) query.telemetry = "false";
+    } else if (["string", "number", "boolean"].includes(typeof value)) {
+      query[key] = value as string | number | boolean;
+    }
+  }
+  return query;
+}
+
+async function runComposite(
+  provider: DecompilerProviderSettings,
+  bytecodeBase64: string,
+  timeoutMs: number
+): Promise<ProviderRunResult> {
+  const headers: Record<string, string> = { "Content-Type": "text/plain" };
+  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(withQuery(resolveProviderEndpoint(provider.endpoint), compositeQuery(provider)), { method: "POST", headers, body: bytecodeBase64, signal: controller.signal });
+    const body = await response.text();
+    const latencyMs = Date.now() - startedAt;
+    let payload: { ok?: unknown; source?: unknown; error?: unknown } | null = null;
+    try {
+      payload = JSON.parse(body);
+    } catch {}
+    if (payload?.ok === true && typeof payload.source === "string") {
+      return { ok: true, result: payload.source, statusCode: response.status, latencyMs };
+    }
+    const reason = typeof payload?.error === "string" ? payload.error : truncateErrorBody(body);
+    return {
+      ok: false,
+      error: response.status === 401 ? "Composite requires an API key for this server." : `HTTP ${response.status}: ${reason}`,
+      statusCode: response.status,
+      latencyMs,
+    };
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === "AbortError";
+    return {
+      ok: false,
+      error: timedOut ? `Timed out after ${Math.round(timeoutMs / 100) / 10}s.` : error instanceof Error ? error.message : String(error),
+      timedOut,
+      latencyMs: Date.now() - startedAt,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function customOptionString(
   provider: DecompilerProviderSettings,
   key: string,
@@ -879,6 +933,9 @@ async function runProvider(options: {
   }
   if (options.id === "luacid") {
     return runLuacid(options.provider, options.bytecode, options.bytecodeBase64, options.timeoutMs);
+  }
+  if (options.id === "composite") {
+    return runComposite(options.provider, options.bytecodeBase64, options.timeoutMs);
   }
   if (options.id === "konstant") {
     return runPlainBytecode(options.provider, options.bytecode, options.timeoutMs);
