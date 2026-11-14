@@ -305,6 +305,13 @@ function fissionFlag(provider: DecompilerProviderSettings, flag: FissionSafeFlag
   return typeof value === "boolean" ? value : FISSION_DEFAULT_OPTIONS[flag];
 }
 
+function appendFissionDebugNotes(source: string, notes: unknown): string {
+  if (typeof notes !== "string" || !notes.trim()) return source;
+  let level = "";
+  while (notes.includes(`]${level}]`)) level += "=";
+  return `${source.replace(/\s*$/, "\n")}\n--[${level}[ Fission debug notes\n${notes.trim()}\n]${level}]\n`;
+}
+
 function buildFissionRequestBody(
   bytecodeBase64: string,
   provider: DecompilerProviderSettings,
@@ -412,6 +419,7 @@ function parseFissionResponse(
   }
 
   const source = (result as Record<string, unknown>).decompilationOutput;
+  const debugNotes = (result as Record<string, unknown>).debugNotes;
   if (typeof source !== "string") {
     return {
       ok: false,
@@ -423,7 +431,7 @@ function parseFissionResponse(
 
   return {
     ok: true,
-    result: source.replaceAll(String.fromCharCode(0x00CD), " "),
+    result: appendFissionDebugNotes(source.replaceAll(String.fromCharCode(0x00CD), " "), debugNotes),
     statusCode: status,
     latencyMs,
   };

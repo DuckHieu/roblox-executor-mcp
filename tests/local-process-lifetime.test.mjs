@@ -14,6 +14,7 @@ import {
   stopManagedLocalProvider,
   trackLocalDecompilerProcess,
 } from "../dist/decompiler/local-process-lifetime.js";
+import { localDecompilerMaxResidentBytes, watchLocalDecompilerProcess } from "../dist/decompiler/local-process-watchdog.js";
 
 const IMMEDIATE_POLICY = {
   zeroLeaseGraceMs: 0,
@@ -473,6 +474,57 @@ test("a watchdog that spawns then exits before readiness fails safe", () => {
     listeners.get("exit")(1, null);
     assert.deepEqual(terminated, [[1101, false]]);
     assert.equal(fs.existsSync(path.join(paths.providers, "1101.json")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the watchdog restarts a local decompiler that exceeds its memory limit", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-watchdog-rss-"));
+  const paths = { leases: path.join(root, "leases"), providers: path.join(root, "providers") };
+  const provider = tracked(1201, "/managed/fission --port 8080", "/managed/fission");
+  const processes = new Map([[1201, { commandLine: provider.commandLine, startToken: provider.startToken }]]);
+  const resident = new Map([[1201, 512 * 1024 * 1024]]);
+  const operations = { ...fakeOperations(processes), residentBytes: (pid) => resident.get(pid) ?? null };
+  const terminated = [];
+  operations.terminate = (pid, force) => {
+    terminated.push([pid, force]);
+    processes.delete(pid);
+  };
+  try {
+    publishTrackedProcess(paths.leases, tracked(1, "node mcp", ""));
+    processes.set(1, { commandLine: "node mcp", startToken: "start-1" });
+    const recordPath = publishTrackedProcess(paths.providers, provider);
+    const events = [];
+    const watching = watchLocalDecompilerProcess({ tracked: provider, recordPath, leaseDirectory: paths.leases, maxResidentBytes: 1024 * 1024 * 1024, operations, pollMs: 1, reportEvent: (level, message) => events.push([level, message]) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(terminated, []);
+    resident.set(1201, 2 * 1024 * 1024 * 1024);
+    await watching;
+    assert.deepEqual(terminated, [[1201, false]]);
+    assert.equal(fs.existsSync(recordPath), false);
+    assert.equal(events.length, 1);
+    assert.equal(events[0][0], "warn");
+    assert.match(events[0][1], /Restarting local decompiler Fission \(pid 1201\): 2048 MiB exceeds the 1024 MiB limit/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the decompiler memory limit is configurable and can be disabled", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-watchdog-limit-"));
+  const missing = path.join(root, "missing.json");
+  const settingsPath = path.join(root, "decompiler-settings.json");
+  try {
+    assert.equal(localDecompilerMaxResidentBytes({}, missing), 4096 * 1024 * 1024);
+    assert.equal(localDecompilerMaxResidentBytes({ ROBLOX_MCP_DECOMPILER_MAX_RSS_MB: "1024" }, missing), 1024 * 1024 * 1024);
+    assert.equal(localDecompilerMaxResidentBytes({ ROBLOX_MCP_DECOMPILER_MAX_RSS_MB: "0" }, missing), 0);
+    assert.equal(localDecompilerMaxResidentBytes({ ROBLOX_MCP_DECOMPILER_MAX_RSS_MB: "junk" }, missing), 4096 * 1024 * 1024);
+    fs.writeFileSync(settingsPath, JSON.stringify({ runtime: { localMaxMemoryMb: 2048 } }));
+    assert.equal(localDecompilerMaxResidentBytes({}, settingsPath), 2048 * 1024 * 1024);
+    assert.equal(localDecompilerMaxResidentBytes({ ROBLOX_MCP_DECOMPILER_MAX_RSS_MB: "1024" }, settingsPath), 1024 * 1024 * 1024);
+    fs.writeFileSync(settingsPath, JSON.stringify({ runtime: { localMaxMemoryMb: 0 } }));
+    assert.equal(localDecompilerMaxResidentBytes({}, settingsPath), 0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

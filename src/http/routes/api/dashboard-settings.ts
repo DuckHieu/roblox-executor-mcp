@@ -6,6 +6,7 @@ import {
   type DashboardSettingsInput,
 } from "../../../dashboard/settings.js";
 import { readJsonBody } from "../../body.js";
+import { logServerEvent } from "../../server-logs.js";
 
 function respondJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
@@ -27,6 +28,7 @@ export async function PUT(req: IncomingMessage, res: ServerResponse): Promise<vo
   try {
     const body = await readJsonBody<DashboardSettingsInput>(req);
     const settings = await saveDashboardSettings(body);
+    logServerEvent("info", "[Settings] Dashboard settings saved.");
     respondJson(res, 200, { ...settings, persisted: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid dashboard settings.";

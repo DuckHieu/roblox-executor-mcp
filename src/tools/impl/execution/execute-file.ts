@@ -30,7 +30,7 @@ export default function register(server: McpServer): void {
 
       return sendFireAndForget({
         type: "execute",
-        data: { source: sourceWithThreadContext(code, threadContext) },
+        data: { source: sourceWithThreadContext(code, threadContext), label: filePath },
         successMessage: `File executed: ${filePath} (thread context ${threadContext})`,
       });
     }

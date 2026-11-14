@@ -184,6 +184,7 @@ const MOCK_DECOMPILER_RUNTIME = {
   cooldownMs: 60000,
   slowSuccessLimit: 3,
   timeoutLimit: 2,
+  localMaxMemoryMb: 4096,
   providerTimeoutsMs: MOCK_PROVIDER_TIMEOUTS_MS,
 };
 let mockDecompilerSettings = {
@@ -248,6 +249,7 @@ let mockDecompilerSettings = {
         inferRobloxTypes: true,
         autoNameVariables: true,
         omitFissionComments: false,
+        fissionDebugNotes: false,
       },
       apiKeySet: false,
       apiKeyMasked: "",
@@ -266,8 +268,36 @@ let mockDecompilerSettings = {
 };
 let mockDecompilerInstalls = {
   shiny: false,
-  fission: false,
+  fission: true,
 };
+
+function mockExecution(clientId, minutesAgo, type, source, extra = {}) {
+  const started = new Date(Date.now() - minutesAgo * 60_000);
+  return {
+    id: crypto.randomUUID(),
+    clientId,
+    type,
+    origin: "mcp",
+    label: null,
+    threadContext: 8,
+    source,
+    sourceTruncated: false,
+    startedAt: started.toISOString(),
+    finishedAt: new Date(started.getTime() + 140).toISOString(),
+    status: type === "execute" ? "sent" : "ok",
+    output: null,
+    error: null,
+    ...extra,
+  };
+}
+
+const mockExecutions = new Map(["mock-client-1", "mock-client-2"].map((clientId) => [clientId, [
+  mockExecution(clientId, 1, "get-data-by-code", "local player = game:GetService(\"Players\").LocalPlayer\nreturn {\n\tname = player.Name,\n\thealth = player.Character and player.Character.Humanoid.Health,\n}", { output: "{\n  \"name\": \"MockPlayer\",\n  \"health\": 100\n}" }),
+  mockExecution(clientId, 3, "execute", "-- Teleport to spawn\nlocal root = game.Players.LocalPlayer.Character.HumanoidRootPart\nroot.CFrame = workspace.SpawnLocation.CFrame + Vector3.new(0, 5, 0)"),
+  mockExecution(clientId, 6, "get-data-by-code", "return workspace.Missing.Value", { status: "error", output: null, error: "Missing is not a valid member of Workspace \"Workspace\"" }),
+  mockExecution(clientId, 9, "execute", "print(\"hello from file\")\nfor i = 1, 3 do\n\tprint(i)\nend", { label: "/home/user/scripts/hello.luau" }),
+  mockExecution(clientId, 12, "get-data-by-code", "return #game:GetService(\"Players\"):GetPlayers()", { origin: "dashboard", output: "4" }),
+]]));
 
 function cloneMockDecompilerSettings() {
   return JSON.parse(JSON.stringify(mockDecompilerSettings));
@@ -325,6 +355,7 @@ function normalizeMockDecompilerRuntime(value, fallback = MOCK_DECOMPILER_RUNTIM
     cooldownMs: mockRuntimeNumber(input.cooldownMs, fallback.cooldownMs, 5000, 600000),
     slowSuccessLimit: mockRuntimeNumber(input.slowSuccessLimit, fallback.slowSuccessLimit, 1, 20),
     timeoutLimit: mockRuntimeNumber(input.timeoutLimit, fallback.timeoutLimit, 1, 20),
+    localMaxMemoryMb: mockRuntimeNumber(input.localMaxMemoryMb, fallback.localMaxMemoryMb ?? 4096, 0, 65536),
     providerTimeoutsMs,
   };
 }
@@ -353,7 +384,38 @@ const mockLogs = [
   { timestamp: new Date(startedAt - 40_000).toISOString(), level: "info", message: "Mock dashboard server started." },
   { timestamp: new Date(startedAt - 20_000).toISOString(), level: "info", message: "Registered mock Roblox client mock-client-1." },
   { timestamp: new Date(startedAt - 5_000).toISOString(), level: "warn", message: "This is mock data. No Roblox process is connected." },
-];
+].reverse();
+
+function mockLog(level, message) {
+  mockLogs.unshift({ timestamp: new Date().toISOString(), level, message });
+  if (mockLogs.length > 500) mockLogs.length = 500;
+}
+
+function mockSettingValue(value) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 60 ? `${text.slice(0, 57)}...` : text;
+}
+
+function describeMockDecompilerChanges(before, after, apiKeyChanges) {
+  const changes = [];
+  if (before.providerOrder.join(",") !== after.providerOrder.join(",")) changes.push(`provider order: ${after.providerOrder.join(" > ")}`);
+  for (const id of new Set([...Object.keys(before.providers), ...Object.keys(after.providers)])) {
+    const prev = before.providers[id], next = after.providers[id];
+    if (!prev && next) { changes.push(`${id}: added`); continue; }
+    if (prev && !next) { changes.push(`${id}: removed`); continue; }
+    if (prev.enabled !== next.enabled) changes.push(`${id}: ${next.enabled ? "enabled" : "disabled"}`);
+    if (prev.endpoint !== next.endpoint) changes.push(`${id}.endpoint: ${mockSettingValue(next.endpoint)}`);
+    if (prev.version !== next.version) changes.push(`${id}.version: ${mockSettingValue(next.version)}`);
+    for (const key of new Set([...Object.keys(prev.options ?? {}), ...Object.keys(next.options ?? {})])) {
+      if (JSON.stringify(prev.options?.[key]) !== JSON.stringify(next.options?.[key])) changes.push(`${id}.${key}: ${mockSettingValue(next.options?.[key] ?? "default")}`);
+    }
+  }
+  changes.push(...apiKeyChanges);
+  for (const key of Object.keys(after.runtime ?? {})) {
+    if (JSON.stringify(before.runtime?.[key]) !== JSON.stringify(after.runtime[key])) changes.push(`runtime.${key}: ${mockSettingValue(after.runtime[key])}`);
+  }
+  return changes;
+}
 
 function readArg(name) {
   const index = args.indexOf(name);
@@ -615,6 +677,17 @@ async function handleApi(req, res, url) {
     return true;
   }
 
+  if (pathname === "/api/executions") {
+    const clientId = url.searchParams.get("clientId") || "mock-client-1";
+    if (req.method === "DELETE") {
+      mockExecutions.set(clientId, []);
+      json(res, 200, { ok: true });
+      return true;
+    }
+    json(res, 200, { clientId, executions: mockExecutions.get(clientId) ?? [] });
+    return true;
+  }
+
   if (pathname === "/api/scripts") {
     json(res, 200, { scripts: mockScripts });
     return true;
@@ -706,6 +779,12 @@ async function handleApi(req, res, url) {
 
   if (pathname === "/api/tool") {
     const body = await readJson(req);
+    if ((body.type === "execute" || body.type === "get-data-by-code") && typeof body.code === "string") {
+      const clientId = body.clientId || "mock-client-1";
+      const list = mockExecutions.get(clientId) ?? [];
+      list.unshift(mockExecution(clientId, 0, body.type, body.code, { origin: "dashboard", output: body.type === "execute" ? null : "nil" }));
+      mockExecutions.set(clientId, list.slice(0, 200));
+    }
     json(res, 200, {
       ok: true,
       result: {
@@ -788,6 +867,8 @@ async function handleApi(req, res, url) {
         assetUrl: `https://example.invalid/${provider}/latest`,
         installedAt: installed ? new Date(startedAt).toISOString() : null,
         updatedAt: installed ? new Date().toISOString() : null,
+        version: installed ? (provider === "fission" ? "1.0.3-beta" : "v0.4.2") : null,
+        latestVersion: provider === "fission" ? "1.0.4-beta" : "v0.4.2",
         error: null,
       });
       return true;
@@ -816,6 +897,7 @@ async function handleApi(req, res, url) {
       mockDecompilerSettings.providers.shiny.options = { ...mockDecompilerSettings.providers.shiny.options, mode: "local" };
     }
     mockDecompilerInstalls[provider] = true;
+    mockLog("info", `[Decompiler] Setup started local ${provider} on port ${new URL(endpoint).port || (provider === "shiny" ? "3000" : "8080")}.`);
     json(res, 200, {
       ok: true,
       provider,
@@ -895,9 +977,16 @@ async function handleApi(req, res, url) {
       }
       const issues = mockDecompilerIssues(nextSettings);
       if (issues.length) {
+        mockLog("warn", `[Settings] Decompiler settings save rejected: Fix decompiler provider issues before saving: ${issues.join(" ")}`);
         json(res, 400, { error: `Fix decompiler provider issues before saving: ${issues.join(" ")}` });
         return true;
       }
+      const apiKeyChanges = [
+        ...(nextOracleApiKey !== mockOracleApiKey ? [`oracle.apiKey: ${nextOracleApiKey ? "updated" : "cleared"}`] : []),
+        ...(nextLuacidApiKey !== mockLuacidApiKey ? [`luacid.apiKey: ${nextLuacidApiKey ? "updated" : "cleared"}`] : []),
+      ];
+      const changes = describeMockDecompilerChanges(mockDecompilerSettings, nextSettings, apiKeyChanges);
+      if (changes.length) mockLog("info", `[Settings] Decompiler settings saved: ${changes.join(", ")}`);
       mockDecompilerSettings = nextSettings;
       mockOracleApiKey = nextOracleApiKey;
       mockLuacidApiKey = nextLuacidApiKey;
@@ -928,6 +1017,7 @@ async function handleApi(req, res, url) {
         },
       };
       mockDashboardSettingsPersisted = true;
+      mockLog("info", "[Settings] Dashboard settings saved.");
       json(res, 200, { ...mockDashboardSettings, persisted: true });
       return true;
     }
@@ -943,10 +1033,12 @@ async function handleApi(req, res, url) {
         mockSettings.openaiApiKey = typeof body.openaiApiKey === "string" ? body.openaiApiKey : "";
         mockSettings.openaiApiKeySet = mockSettings.openaiApiKey.length > 0;
       }
+      mockLog("info", "[Settings] Semantic search settings saved, indexes cleared.");
       json(res, 200, { ok: true });
       return true;
     }
     if (req.method === "DELETE") {
+      mockLog("info", "[Settings] Semantic embedding cache cleared.");
       json(res, 200, { ok: true });
       return true;
     }

@@ -387,7 +387,7 @@ export async function POST(req: IncomingMessage, res: ServerResponse): Promise<v
       if (!code) return jsonErr(res, "Missing 'code' parameter.");
       const timeout = Math.min(Math.max(Number(params.timeout) || 15000, 1000), 120000);
       data.source = sourceWithThreadContext(code, 8);
-      const callId = SendArbitraryDataToClient(robloxType, data, undefined, target.clientId);
+      const callId = SendArbitraryDataToClient(robloxType, data, undefined, target.clientId, "dashboard");
       if (!callId) return jsonErr(res, "Failed to dispatch to client.");
       if (callId === "INVALID_CLIENT") return jsonErr(res, "Invalid client.");
       const response = await GetResponseOfIdFromClient(callId, timeout);
@@ -405,7 +405,7 @@ export async function POST(req: IncomingMessage, res: ServerResponse): Promise<v
       const code = params.code as string;
       if (!code) return jsonErr(res, "Missing 'code' parameter.");
       data.source = sourceWithThreadContext(code, 8);
-      const callId = SendArbitraryDataToClient(robloxType, data, undefined, target.clientId);
+      const callId = SendArbitraryDataToClient(robloxType, data, undefined, target.clientId, "dashboard");
       if (!callId) return jsonErr(res, "Failed to dispatch to client.");
       if (callId === "INVALID_CLIENT") return jsonErr(res, "Invalid client.");
       return jsonOk(res, { result: "Code dispatched to client." });

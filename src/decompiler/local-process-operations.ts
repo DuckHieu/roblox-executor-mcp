@@ -10,6 +10,7 @@ export interface ProcessOperations {
   snapshot(pid: number): ProcessSnapshot | null;
   terminate(pid: number, force: boolean): void;
   wait(milliseconds: number): void;
+  residentBytes?(pid: number): number | null;
 }
 
 export function processIsAlive(pid: number): boolean {
@@ -125,8 +126,29 @@ export function processSnapshotMatches(
   );
 }
 
+function processResidentBytes(pid: number): number | null {
+  if (process.platform === "linux") {
+    try {
+      const match = fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^VmRSS:\s+(\d+)\s+kB/m);
+      return match ? Number(match[1]) * 1024 : null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === "win32") {
+    const result = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true });
+    const memory = result.status === 0 ? String(result.stdout || "").trim().split('","').at(-1) : undefined;
+    const kilobytes = Number(memory?.replace(/\D/g, ""));
+    return kilobytes > 0 ? kilobytes * 1024 : null;
+  }
+  const result = spawnSync("ps", ["-p", String(pid), "-o", "rss="], { encoding: "utf8" });
+  const kilobytes = result.status === 0 ? Number(String(result.stdout || "").trim()) : NaN;
+  return Number.isFinite(kilobytes) && kilobytes > 0 ? kilobytes * 1024 : null;
+}
+
 export const localProcessOperations: ProcessOperations = {
   snapshot: processSnapshot,
   terminate: terminateProcessTree,
   wait: blockingWait,
+  residentBytes: processResidentBytes,
 };

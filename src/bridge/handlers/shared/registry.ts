@@ -5,6 +5,7 @@ import { HTTP_POLL_TIMEOUT } from "../../../config.js";
 import type { RobloxClient } from "../../types.js";
 import { clearScriptSourceIndex } from "./script-source-store.js";
 import { clearDecompilerHealthForClient } from "../../../decompiler/health.js";
+import { clearExecutions } from "./execution-history.js";
 
 const clientRegistry: Map<string, RobloxClient> = new Map();
 const wsToClientId: Map<WebSocket, string> = new Map();
@@ -47,6 +48,7 @@ function removeClient(clientId: string, reason: string): void {
   if (!activeClientIsRemote && activeClientId === clientId) activeClientId = undefined;
   clearScriptSourceIndex(clientId);
   clearDecompilerHealthForClient(clientId);
+  clearExecutions(clientId);
   console.error(`[Registry] Client ${reason}: ${clientId}`);
 }
 

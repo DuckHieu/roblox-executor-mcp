@@ -44,7 +44,7 @@ const LOCAL_ADMIN_API_ROUTES = new Set([
 
 export function requiresLocalAdmin(req: IncomingMessage, pathname: string): boolean {
   if (LOCAL_ADMIN_API_ROUTES.has(pathname)) return true;
-  if (pathname === "/api/server-logs" && req.method === "DELETE") return true;
+  if ((pathname === "/api/server-logs" || pathname === "/api/executions") && req.method === "DELETE") return true;
   return pathname === "/api/scripts/source" && req.method === "PUT";
 }
 

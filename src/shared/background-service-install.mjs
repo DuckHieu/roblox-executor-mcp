@@ -407,6 +407,7 @@ WorkingDirectory=${systemdPath(serverRoot)}
 Environment=${systemdQuote(`ROBLOX_MCP_SERVER_ROOT=${serverRoot}`)}
 Restart=on-failure
 RestartSec=2
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target

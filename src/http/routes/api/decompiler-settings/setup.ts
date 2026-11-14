@@ -17,6 +17,7 @@ import {
   type DecompilerProviderId,
 } from "../../../../decompiler/settings.js";
 import { readJsonBody } from "../../../body.js";
+import { logServerEvent } from "../../../server-logs.js";
 import { startManagedLocalProvider } from "../../../../decompiler/local-provider-process.js";
 import { stopManagedLocalProvider } from "../../../../decompiler/local-process-lifetime.js";
 
@@ -40,6 +41,7 @@ interface ProviderRuntime {
 }
 
 interface SetupResponse {
+  version?: string | null;
   ok: boolean;
   provider: SetupProviderId;
   endpoint?: string | null;
@@ -72,10 +74,13 @@ interface SetupStatusResponse {
   assetUrl?: string | null;
   installedAt?: string | null;
   updatedAt?: string | null;
+  version?: string | null;
+  latestVersion?: string | null;
   error?: string | null;
 }
 
 interface InstalledDecompilerRecord {
+  releaseTag?: string;
   provider: SetupProviderId;
   installPath: string;
   binaryPath: string;
@@ -327,6 +332,7 @@ function validInstallRecord(
     arch: value.arch,
     installedAt: value.installedAt,
     updatedAt: value.updatedAt,
+    ...(typeof value.releaseTag === "string" && value.releaseTag ? { releaseTag: value.releaseTag } : {}),
   };
 }
 
@@ -374,9 +380,12 @@ function installRecordForRuntime(options: {
   endpoint: string;
   port: number;
   previous?: InstalledDecompilerRecord | null;
+  releaseTag?: string | null;
 }): InstalledDecompilerRecord {
   const now = new Date().toISOString();
+  const releaseTag = options.releaseTag ?? options.previous?.releaseTag;
   return {
+    ...(releaseTag ? { releaseTag } : {}),
     provider: options.provider,
     installPath: options.runtime.installPath,
     binaryPath: options.binaryPath,
@@ -456,7 +465,10 @@ async function setupStatusForProvider(
   const endpoint = port ? runtime.endpoint(port) : preferredEndpoint;
   const binaryPath = installRecord?.binaryPath ?? runtime.binaryPath;
   const binaryExists = binaryPath ? await pathExists(binaryPath) : false;
-  const serverRunning = port ? await httpReady(providerStatusUrl(provider, port)) : false;
+  const [serverRunning, latestVersion] = await Promise.all([
+    port ? httpReady(providerStatusUrl(provider, port)) : Promise.resolve(false),
+    latestReleaseTag(provider),
+  ]);
 
   return {
     ok: true,
@@ -472,6 +484,8 @@ async function setupStatusForProvider(
     assetUrl: asset?.url ?? installRecord?.assetUrl ?? null,
     installedAt: installRecord?.installedAt ?? null,
     updatedAt: installRecord?.updatedAt ?? null,
+    version: installRecord?.releaseTag ?? null,
+    latestVersion,
     error: runtime.unsupportedError ?? null,
   };
 }
@@ -631,6 +645,7 @@ export async function ensureLocalDecompilerProviderRunning(
     logPath: installRecord.logPath,
   });
   const ready = await waitForHttpReady(providerStatusUrl(provider, port));
+  if (ready) logServerEvent("info", `[Decompiler] Started local ${provider} on port ${port}.`);
   return {
     ok: ready,
     provider,
@@ -691,8 +706,47 @@ export async function GET(req: IncomingMessage, res: ServerResponse, url: URL): 
   json(res, 400, { error: "Unsupported decompiler provider setup." });
 }
 
-function downloadFile(url: string, target: string): Promise<void> {
+function releaseTagFromUrl(url: string): string | null {
+  const match = url.match(/\/releases\/download\/([^/]+)\//);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+const LATEST_RELEASE_CACHE_MS = 10 * 60 * 1000;
+const latestReleaseCache = new Map<SetupProviderId, { tag: string | null; expiresAt: number; pending?: Promise<string | null> }>();
+
+function resolveLatestReleaseTag(url: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const req = https.request(url, { method: "HEAD", headers: { "User-Agent": "roblox-executor-mcp" } }, (response) => {
+      response.resume();
+      const location = response.headers.location;
+      resolve(location ? releaseTagFromUrl(new URL(location, url).toString()) : null);
+    });
+    req.on("error", () => resolve(null));
+    req.setTimeout(5000, () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.end();
+  });
+}
+
+async function latestReleaseTag(provider: SetupProviderId): Promise<string | null> {
+  const asset = provider === "shiny" ? shinyAsset() : fissionAsset();
+  if (!asset) return null;
+  const cached = latestReleaseCache.get(provider);
+  if (cached && cached.expiresAt > Date.now()) return cached.tag;
+  if (cached?.pending) return cached.pending;
+  const pending = resolveLatestReleaseTag(asset.url).then((tag) => {
+    latestReleaseCache.set(provider, { tag, expiresAt: Date.now() + (tag ? LATEST_RELEASE_CACHE_MS : 60_000) });
+    return tag;
+  });
+  latestReleaseCache.set(provider, { tag: cached?.tag ?? null, expiresAt: 0, pending });
+  return pending;
+}
+
+function downloadFile(url: string, target: string): Promise<{ releaseTag: string | null }> {
   return new Promise((resolve, reject) => {
+    let releaseTag: string | null = null;
     const request = (currentUrl: string, redirects: number) => {
       const req = https.get(currentUrl, (response) => {
         const status = response.statusCode || 0;
@@ -703,7 +757,9 @@ function downloadFile(url: string, target: string): Promise<void> {
             reject(new Error("Too many redirects while downloading release asset."));
             return;
           }
-          request(new URL(location, currentUrl).toString(), redirects + 1);
+          const next = new URL(location, currentUrl).toString();
+          releaseTag ??= releaseTagFromUrl(next);
+          request(next, redirects + 1);
           return;
         }
 
@@ -715,7 +771,7 @@ function downloadFile(url: string, target: string): Promise<void> {
 
         fsp.mkdir(path.dirname(target), { recursive: true })
           .then(() => pipeline(response, fs.createWriteStream(target, { mode: 0o755 })))
-          .then(() => resolve(), reject);
+          .then(() => resolve({ releaseTag }), reject);
       });
       req.on("error", reject);
       req.setTimeout(120000, () => {
@@ -762,14 +818,19 @@ async function setupProvider(provider: SetupProviderId, configuredEndpoint?: str
   const installRecord = await readInstallRecord(provider);
   let activeBinaryPath = binaryPath;
   let downloadSucceeded = false;
+  let downloadedTag: string | null = null;
 
   try {
     if (installRecord) logs.push(`Existing ${provider} install record found at ${DECOMPILER_INSTALLS_PATH}`);
     logs.push(`Downloading ${asset.url}`);
     try {
-      await downloadFile(asset.url, downloadPath);
+      downloadedTag = (await downloadFile(asset.url, downloadPath)).releaseTag;
       await fsp.chmod(downloadPath, 0o755);
       downloadSucceeded = true;
+      if (downloadedTag) {
+        logs.push(`Latest release: ${downloadedTag}`);
+        latestReleaseCache.set(provider, { tag: downloadedTag, expiresAt: Date.now() + LATEST_RELEASE_CACHE_MS });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : `Failed to download ${provider} release asset.`;
       if (!installRecord) {
@@ -816,6 +877,7 @@ async function setupProvider(provider: SetupProviderId, configuredEndpoint?: str
       } else {
         if (alreadyRunning) {
           logs.push(`Release SHA-256 hash changed; restarting ${provider} on port ${port}.`);
+          logServerEvent("info", `[Decompiler] New ${provider} release downloaded, restarting it on port ${port}.`);
           if (!stopManagedLocalProvider(installedBinaryPath, port) || !(await localPortAvailable(port))) {
             return {
               ok: false,
@@ -834,7 +896,7 @@ async function setupProvider(provider: SetupProviderId, configuredEndpoint?: str
     }
 
     const nextRecord = downloadSucceeded
-      ? installRecordForRuntime({ provider, runtime, asset, binaryPath: activeBinaryPath, endpoint, port, previous: installRecord })
+      ? installRecordForRuntime({ provider, runtime, asset, binaryPath: activeBinaryPath, endpoint, port, previous: installRecord, releaseTag: downloadedTag })
       : installRecord
         ? updateInstallRecordEndpoint(installRecord, endpoint, port)
         : null;
@@ -844,6 +906,7 @@ async function setupProvider(provider: SetupProviderId, configuredEndpoint?: str
       if (nextRecord) await writeInstallRecord(nextRecord);
       return {
         ok: true,
+        version: nextRecord?.releaseTag ?? null,
         provider,
         endpoint,
         repoPath: installPath,
@@ -871,9 +934,11 @@ async function setupProvider(provider: SetupProviderId, configuredEndpoint?: str
 
     startManagedLocalProvider({ provider, file: activeBinaryPath, args, cwd: installPath, logPath });
     const ready = await waitForHttpReady(providerStatusUrl(provider, port));
+    logServerEvent(ready ? "info" : "error", ready ? `[Decompiler] Setup started local ${provider} on port ${port}.` : `[Decompiler] Setup could not start local ${provider} on port ${port}. Check ${logPath}.`);
     if (nextRecord) await writeInstallRecord(nextRecord);
     return {
       ok: ready,
+      version: nextRecord?.releaseTag ?? null,
       provider,
       endpoint,
       repoPath: installPath,

@@ -777,6 +777,27 @@ test("built-in health is client scoped and stale observations are rejected", () 
   assert.equal(getDecompilerHealthSnapshot("client-a").providers.builtin, undefined);
 });
 
+test("decompiler health badges recover once cooldowns and rate limits expire", async () => {
+  const runtime = { adaptiveFallback: true, cooldownMs: 20, slowAfterMs: 6000, slowSuccessLimit: 3, timeoutLimit: 1 };
+  const status = (clientId) => getDecompilerHealthSnapshot(clientId).providers.builtin?.status;
+  recordDecompilerProviderFailure({ id: "builtin", clientId: "badge-cooldown", runtime, errorMessage: "failed" });
+  recordDecompilerProviderFailure({ id: "builtin", clientId: "badge-rate", runtime, errorMessage: "HTTP 429" });
+  recordDecompilerProviderFailure({ id: "builtin", clientId: "badge-timeout", runtime, errorMessage: "slow", timedOut: true });
+  assert.equal(status("badge-cooldown"), "cooling_down");
+  assert.equal(status("badge-rate"), "rate_limited");
+  assert.equal(status("badge-timeout"), "timing_out");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(status("badge-cooldown"), "healthy");
+  assert.equal(status("badge-rate"), "healthy");
+  assert.equal(status("badge-timeout"), "healthy");
+  assert.equal(shouldSkipDecompilerProvider("builtin", runtime, "badge-timeout").skip, false);
+  recordDecompilerProviderFailure({ id: "builtin", clientId: "badge-timeout", runtime, errorMessage: "slow", timedOut: true });
+  assert.equal(shouldSkipDecompilerProvider("builtin", runtime, "badge-timeout").skip, true);
+  recordDecompilerProviderFailure({ id: "builtin", clientId: "badge-off", runtime: { ...runtime, adaptiveFallback: false }, errorMessage: "failed" });
+  assert.equal(status("badge-off"), "unknown");
+  for (const clientId of ["badge-cooldown", "badge-rate", "badge-timeout", "badge-off"]) clearDecompilerHealthForClient(clientId);
+});
+
 test("expired HTTP clients release registry, source-index, and built-in health state", () => {
   resetRegistry();
   const clientId = registerClient({
@@ -919,6 +940,37 @@ test("Fission posts JSON bytecode and reads decompilationOutput", async (t) => {
     },
     timeout: 20,
   });
+});
+
+test("Fission sends fissionDebugNotes and appends returned notes as a comment", async (t) => {
+  let receivedBody = "";
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    receivedBody = String(init?.body || "");
+    return new Response(
+      JSON.stringify({ ok: true, result: { decompilationOutput: "return 1\n", resultCode: "Success", debugNotes: "[CFA]\n- ]] tricky" } }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  });
+  const settings = normalizeDecompilerSettingsInput({
+    providerOrder: ["fission"],
+    providers: {
+      builtin: { enabled: false },
+      luaexpert: { enabled: false },
+      shiny: { enabled: false },
+      luacid: { enabled: false },
+      oracle: { enabled: false },
+      konstant: { enabled: false },
+      fission: { enabled: true, endpoint: "http://127.0.0.1:3004/decompile", options: { fissionDebugNotes: true } },
+      custom: { enabled: false },
+    },
+    runtime: { adaptiveFallback: false },
+  });
+  assert.equal(settings.providers.fission.options.fissionDebugNotes, true);
+
+  const result = await decompileBytecode(settings, { bytecodeBase64: Buffer.from("x").toString("base64") });
+  assert.equal(result.ok, true);
+  assert.equal(JSON.parse(receivedBody).flags.fissionDebugNotes, true);
+  assert.equal(result.source, "-- Decompiled with Fission\nreturn 1\n\n--[=[ Fission debug notes\n[CFA]\n- ]] tricky\n]=]\n");
 });
 
 test("Fission maps documented HTTP errors without treating missing source as success", async (t) => {

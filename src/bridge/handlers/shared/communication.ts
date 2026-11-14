@@ -9,6 +9,7 @@ import type {
   ResponseResolver,
 } from "../../types.js";
 import { getActiveClientId, resolveTargetClient } from "./registry.js";
+import { completeExecution, recordExecution, type ExecutionOrigin } from "./execution-history.js";
 
 const MAX_PENDING_HTTP_COMMANDS = 100;
 
@@ -114,7 +115,8 @@ export function SendArbitraryDataToClient(
   type: string,
   data: Record<string, unknown>,
   id?: string,
-  clientId: string | undefined = getActiveClientId()
+  clientId: string | undefined = getActiveClientId(),
+  origin: ExecutionOrigin = "mcp"
 ): DispatchResult {
   if (instanceRole === "secondary") {
     if (!relaySocket || relaySocket.readyState !== WebSocket.OPEN) return null;
@@ -135,6 +137,7 @@ export function SendArbitraryDataToClient(
   const requestId = id ?? crypto.randomUUID();
   const message = { id: requestId, ...data, type };
 
+  recordExecution(requestId, target.clientId, type, data, origin);
   SendToClient(target, JSON.stringify(message));
 
   return requestId;
@@ -143,6 +146,7 @@ export function SendArbitraryDataToClient(
 // ─── Route a response from a Roblox client ────────────────────────────────────
 export function handleRobloxResponse(data: RobloxResponse): void {
   if (!data.id) return;
+  completeExecution(data);
 
   // If the request originated from a relayed secondary, forward it back.
   const originRelay = relayRequestOrigin.get(data.id);

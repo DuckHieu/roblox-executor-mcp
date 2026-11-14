@@ -115,6 +115,7 @@
                 <button class="sidebar-item sidebar-item--active" data-view="overview"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>Overview</button>
                 <button class="sidebar-item" data-view="scripts"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>Scripts</button>
                 <button class="sidebar-item" data-view="tools"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Tools</button>
+                <button class="sidebar-item" data-view="executions"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 3 20 12 6 21 6 3"/></svg>Executions</button>
             </nav>
             <div class="sidebar-footer">
                 <div class="sidebar-uptime">
@@ -260,6 +261,37 @@
                 </div>
             </div>
 
+
+            <div class="view view--logs" id="viewExecutions" style="display:none">
+                <div class="logs-header">
+                    <div>
+                        <h2 class="logs-title">Executions</h2>
+                        <p class="scripts-sub">Code run on this client by the AI, relays and the dashboard</p>
+                    </div>
+                    <div class="logs-controls">
+                        <button class="logs-btn logs-btn--live" id="executionsLiveBtn" type="button">
+                            <div class="logs-live-dot"></div>
+                            Live
+                        </button>
+                        <button class="logs-btn" id="executionsClearBtn" type="button">Clear</button>
+                    </div>
+                </div>
+                <div class="executions-layout">
+                    <div class="logs-table-wrap executions-list-wrap">
+                        <div class="logs-table-header executions-grid">
+                            <div class="logs-col">Time</div>
+                            <div class="logs-col">Tool</div>
+                            <div class="logs-col">Code</div>
+                        </div>
+                        <div class="logs-table-body executions-list" id="executionsList">
+                            <div class="logs-empty">No executions yet</div>
+                        </div>
+                    </div>
+                    <div class="logs-table-wrap executions-detail" id="executionsDetail">
+                        <div class="logs-empty">Select an execution to see its code</div>
+                    </div>
+                </div>
+            </div>
 
             <!-- ─── Scripts view (client mode) ──────────────── -->
             <div class="view" id="viewScripts" style="display:none">
@@ -904,9 +936,11 @@
         <div class="modal-dialog decompiler-provider-modal">
             <div class="modal-header decompiler-provider-modal-header">
                 <div>
-                    <div class="modal-title" id="decompilerProviderModalTitle">Provider settings</div>
-                    <div class="modal-desc" id="decompilerProviderModalDesc">Configure decompiler options.</div>
-                </div>
+                    <div class="decompiler-provider-title-row">
+                        <div class="modal-title" id="decompilerProviderModalTitle">Provider settings</div>
+                        <span class="decompiler-version-badge" id="decompilerProviderModalVersion" hidden></span>
+                    </div>
+                    <div class="modal-desc" id="decompilerProviderModalDesc">Configure decompiler options.</div>                </div>
                 <button class="modal-icon-btn" id="decompilerProviderCloseBtn" type="button" title="Close">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
                 </button>
@@ -928,61 +962,86 @@
                 </button>
             </div>
             <div class="decompiler-runtime-body" id="decompilerRuntimeBody">
-                <div class="decompiler-runtime-toggle-grid">
-                    <label class="settings-toggle-row decompiler-runtime-toggle-row">
-                        <span>Adaptive fallback</span>
-                        <div class="toggle-switch">
-                            <input type="checkbox" id="decompilerAdaptiveFallback">
-                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                        </div>
-                    </label>
-                    <label class="settings-toggle-row decompiler-runtime-toggle-row">
-                        <span>Load balance slow providers</span>
-                        <div class="toggle-switch">
-                            <input type="checkbox" id="decompilerLoadBalanceSlowProviders">
-                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                        </div>
-                    </label>
-                </div>
-                <button class="decompiler-runtime-advanced-toggle" id="decompilerRuntimeAdvancedToggle" type="button" aria-expanded="false">
-                    <span>Advanced</span>
-                    <span id="decompilerRuntimeAdvancedChevron">v</span>
-                </button>
-                <div class="decompiler-runtime-slider-list" id="decompilerRuntimeAdvancedFields" hidden>
-                    <div class="decompiler-runtime-slider">
-                        <div class="decompiler-runtime-slider-head">
-                            <label for="decompilerOverallTimeout">Overall timeout</label>
-                            <span id="decompilerOverallTimeoutValue">12s</span>
-                        </div>
-                        <input type="range" id="decompilerOverallTimeout" min="3" max="60" step="1" data-runtime-output="decompilerOverallTimeoutValue" data-runtime-format="seconds">
+                <div class="decompiler-option-panel decompiler-runtime-panel">
+                    <div class="decompiler-option-group">
+                        <div class="decompiler-option-group-title">Routing</div>
+                        <label class="decompiler-option-row" for="decompilerAdaptiveFallback">
+                            <span class="decompiler-option-text">
+                                <span class="decompiler-option-label">Adaptive fallback</span>
+                                <span class="decompiler-option-desc">Try the next provider when one fails or times out.</span>
+                            </span>
+                            <span class="toggle-switch">
+                                <input type="checkbox" id="decompilerAdaptiveFallback">
+                                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                            </span>
+                        </label>
+                        <label class="decompiler-option-row" for="decompilerLoadBalanceSlowProviders">
+                            <span class="decompiler-option-text">
+                                <span class="decompiler-option-label">Load balance slow providers</span>
+                                <span class="decompiler-option-desc">Route requests away from providers currently marked slow.</span>
+                            </span>
+                            <span class="toggle-switch">
+                                <input type="checkbox" id="decompilerLoadBalanceSlowProviders">
+                                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                            </span>
+                        </label>
                     </div>
-                    <div class="decompiler-runtime-slider">
-                        <div class="decompiler-runtime-slider-head">
-                            <label for="decompilerSlowAfter">Mark slow after</label>
-                            <span id="decompilerSlowAfterValue">6s</span>
+                    <button class="decompiler-runtime-advanced-toggle" id="decompilerRuntimeAdvancedToggle" type="button" aria-expanded="false">
+                        <span>Advanced</span>
+                        <svg class="decompiler-runtime-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    <div class="decompiler-option-group decompiler-runtime-advanced" id="decompilerRuntimeAdvancedFields" hidden>
+                        <div class="decompiler-option-group-title">Timing</div>
+                        <div class="decompiler-option-row decompiler-runtime-row">
+                            <label class="decompiler-option-text" for="decompilerOverallTimeout">
+                                <span class="decompiler-option-label">Overall timeout</span>
+                                <span class="decompiler-option-desc">Total time budget for one decompile across all providers.</span>
+                            </label>
+                            <input class="decompiler-runtime-range" type="range" id="decompilerOverallTimeout" min="3" max="60" step="1" data-runtime-output="decompilerOverallTimeoutValue" data-runtime-format="seconds">
+                            <span class="decompiler-runtime-value" id="decompilerOverallTimeoutValue">12s</span>
                         </div>
-                        <input type="range" id="decompilerSlowAfter" min="0.5" max="60" step="0.5" data-runtime-output="decompilerSlowAfterValue" data-runtime-format="seconds">
-                    </div>
-                    <div class="decompiler-runtime-slider">
-                        <div class="decompiler-runtime-slider-head">
-                            <label for="decompilerCooldown">Cooldown duration</label>
-                            <span id="decompilerCooldownValue">60s</span>
+                        <div class="decompiler-option-row decompiler-runtime-row">
+                            <label class="decompiler-option-text" for="decompilerSlowAfter">
+                                <span class="decompiler-option-label">Mark slow after</span>
+                                <span class="decompiler-option-desc">Responses slower than this count as a slow hit.</span>
+                            </label>
+                            <input class="decompiler-runtime-range" type="range" id="decompilerSlowAfter" min="0.5" max="60" step="0.5" data-runtime-output="decompilerSlowAfterValue" data-runtime-format="seconds">
+                            <span class="decompiler-runtime-value" id="decompilerSlowAfterValue">6s</span>
                         </div>
-                        <input type="range" id="decompilerCooldown" min="5" max="600" step="5" data-runtime-output="decompilerCooldownValue" data-runtime-format="seconds">
-                    </div>
-                    <div class="decompiler-runtime-slider">
-                        <div class="decompiler-runtime-slider-head">
-                            <label for="decompilerSlowLimit">Slow hits before cooldown</label>
-                            <span id="decompilerSlowLimitValue">3</span>
+                        <div class="decompiler-option-group-title">Cooldown</div>
+                        <div class="decompiler-option-row decompiler-runtime-row">
+                            <label class="decompiler-option-text" for="decompilerCooldown">
+                                <span class="decompiler-option-label">Cooldown duration</span>
+                                <span class="decompiler-option-desc">How long a struggling provider is skipped.</span>
+                            </label>
+                            <input class="decompiler-runtime-range" type="range" id="decompilerCooldown" min="5" max="600" step="5" data-runtime-output="decompilerCooldownValue" data-runtime-format="seconds">
+                            <span class="decompiler-runtime-value" id="decompilerCooldownValue">60s</span>
                         </div>
-                        <input type="range" id="decompilerSlowLimit" min="1" max="20" step="1" data-runtime-output="decompilerSlowLimitValue" data-runtime-format="count">
-                    </div>
-                    <div class="decompiler-runtime-slider">
-                        <div class="decompiler-runtime-slider-head">
-                            <label for="decompilerTimeoutLimit">Timeouts before cooldown</label>
-                            <span id="decompilerTimeoutLimitValue">2</span>
+                        <div class="decompiler-option-row decompiler-runtime-row">
+                            <label class="decompiler-option-text" for="decompilerSlowLimit">
+                                <span class="decompiler-option-label">Slow hits before cooldown</span>
+                                <span class="decompiler-option-desc">Slow responses allowed before the provider cools down.</span>
+                            </label>
+                            <input class="decompiler-runtime-range" type="range" id="decompilerSlowLimit" min="1" max="20" step="1" data-runtime-output="decompilerSlowLimitValue" data-runtime-format="count">
+                            <span class="decompiler-runtime-value" id="decompilerSlowLimitValue">3</span>
                         </div>
-                        <input type="range" id="decompilerTimeoutLimit" min="1" max="20" step="1" data-runtime-output="decompilerTimeoutLimitValue" data-runtime-format="count">
+                        <div class="decompiler-option-row decompiler-runtime-row">
+                            <label class="decompiler-option-text" for="decompilerTimeoutLimit">
+                                <span class="decompiler-option-label">Timeouts before cooldown</span>
+                                <span class="decompiler-option-desc">Timeouts allowed before the provider cools down.</span>
+                            </label>
+                            <input class="decompiler-runtime-range" type="range" id="decompilerTimeoutLimit" min="1" max="20" step="1" data-runtime-output="decompilerTimeoutLimitValue" data-runtime-format="count">
+                            <span class="decompiler-runtime-value" id="decompilerTimeoutLimitValue">2</span>
+                        </div>
+                        <div class="decompiler-option-group-title">Local processes</div>
+                        <div class="decompiler-option-row decompiler-runtime-row">
+                            <label class="decompiler-option-text" for="decompilerLocalMaxMemory">
+                                <span class="decompiler-option-label">Memory limit</span>
+                                <span class="decompiler-option-desc">Restart a local decompiler when its RAM usage passes this. Off disables it.</span>
+                            </label>
+                            <input class="decompiler-runtime-range" type="range" id="decompilerLocalMaxMemory" min="0" max="16384" step="512" data-runtime-output="decompilerLocalMaxMemoryValue" data-runtime-format="megabytes">
+                            <span class="decompiler-runtime-value" id="decompilerLocalMaxMemoryValue">4096 MB</span>
+                        </div>
                     </div>
                 </div>
                 <div class="decompiler-modal-footer">

@@ -3,6 +3,17 @@ import {
   type DecompilerProviderId,
   type DecompilerRuntimeSettings,
 } from "./settings.js";
+import { logServerEvent } from "../http/server-logs.js";
+
+function logCooldownStart(id: DecompilerProviderId, wasBlocked: boolean, health: { cooldownUntilMs?: number; rateLimitedUntilMs?: number }, now: number, reason: string): void {
+  const until = Math.max(health.cooldownUntilMs ?? 0, health.rateLimitedUntilMs ?? 0);
+  if (wasBlocked || until <= now) return;
+  logServerEvent("warn", `[Decompiler] ${id} paused for ${Math.ceil((until - now) / 1000)}s: ${reason}`);
+}
+
+function isBlocked(health: { cooldownUntilMs?: number; rateLimitedUntilMs?: number }, now: number): boolean {
+  return (health.cooldownUntilMs ?? 0) > now || (health.rateLimitedUntilMs ?? 0) > now;
+}
 
 export type DecompilerProviderHealthStatus =
   | "healthy"
@@ -124,12 +135,30 @@ function getProviderHealth(
   return health;
 }
 
+function expireProviderHealth(health: DecompilerProviderHealthState, now: number): void {
+  const rateLimitExpired = health.rateLimitedUntilMs !== undefined && health.rateLimitedUntilMs <= now;
+  const cooldownExpired = health.cooldownUntilMs !== undefined && health.cooldownUntilMs <= now;
+  if (rateLimitExpired) health.rateLimitedUntilMs = undefined;
+  if (cooldownExpired) {
+    health.cooldownUntilMs = undefined;
+    health.slowCount = 0;
+    health.timeoutCount = 0;
+    health.failureCount = 0;
+  }
+  if (health.rateLimitedUntilMs !== undefined || health.cooldownUntilMs !== undefined) return;
+  const staleBlock = health.status === "rate_limited" || health.status === "cooling_down";
+  if (staleBlock || (cooldownExpired && health.status === "timing_out")) {
+    health.status = health.slowCount > 0 ? "slow" : "healthy";
+  }
+}
+
 function providerRuntimeStatus(
   health: DecompilerProviderHealthState,
   now: number
 ): DecompilerProviderHealthStatus {
-  if ((health.rateLimitedUntilMs ?? 0) > now) return "rate_limited";
-  if ((health.cooldownUntilMs ?? 0) > now) {
+  expireProviderHealth(health, now);
+  if (health.rateLimitedUntilMs !== undefined) return "rate_limited";
+  if (health.cooldownUntilMs !== undefined) {
     return health.timeoutCount > 0 ? "timing_out" : "cooling_down";
   }
   if (health.slowCount > 0) return "slow";
@@ -232,6 +261,7 @@ export function shouldSkipDecompilerProvider(
 
   const now = Date.now();
   const health = getProviderHealth(id, clientId);
+  expireProviderHealth(health, now);
   if ((health.rateLimitedUntilMs ?? 0) > now) {
     return {
       skip: true,
@@ -369,6 +399,7 @@ export function recordDecompilerProviderSuccess(
   const health = getProviderHealth(id, clientId);
   const slowAfterMs = runtime.slowAfterMs || 6000;
   const cooldownMs = runtime.cooldownMs || 60000;
+  const wasBlocked = isBlocked(health, now);
 
   health.clientId = clientId;
   health.latencyMs = cleanNumber(latencyMs);
@@ -389,6 +420,7 @@ export function recordDecompilerProviderSuccess(
     ) {
       health.cooldownUntilMs = now + cooldownMs;
       health.status = "cooling_down";
+      logCooldownStart(id, wasBlocked, health, now, `${health.slowCount} slow responses in a row (last ${Math.round(latencyMs)}ms).`);
     }
   } else {
     health.slowCount = 0;
@@ -409,6 +441,7 @@ export function recordDecompilerProviderFailure(options: {
   const now = Date.now();
   const health = getProviderHealth(options.id, options.clientId || "server");
   const cooldownMs = options.runtime.cooldownMs || 60000;
+  const wasBlocked = isBlocked(health, now);
 
   health.clientId = options.clientId || "server";
   health.latencyMs = cleanNumber(options.latencyMs);
@@ -433,11 +466,17 @@ export function recordDecompilerProviderFailure(options: {
     health.status = "unknown";
   } else {
     health.failureCount += 1;
-    health.status = "cooling_down";
+    health.status = options.runtime.adaptiveFallback !== false ? "cooling_down" : "unknown";
     if (options.runtime.adaptiveFallback !== false) {
       health.cooldownUntilMs = now + cooldownMs;
     }
   }
+  const reason = options.timedOut
+    ? `${health.timeoutCount} timeouts in a row.`
+    : health.status === "rate_limited"
+      ? "rate limited by the provider."
+      : `request failed: ${health.lastError}`;
+  logCooldownStart(options.id, wasBlocked, health, now, reason);
 }
 
 export function clearDecompilerHealthForClient(clientId: string): void {

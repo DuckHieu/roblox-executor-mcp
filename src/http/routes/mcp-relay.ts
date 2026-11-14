@@ -8,6 +8,7 @@ import {
   formatActiveClientListForTool,
   resolveTargetClient,
 } from "../../bridge/handlers/shared/registry.js";
+import { recordExecution } from "../../bridge/handlers/shared/execution-history.js";
 
 interface RelayMessage {
   id?: string;
@@ -80,6 +81,7 @@ export function WS(ws: WebSocket): void {
 
       const target = resolveTargetClient(targetClientId);
       if (target) {
+        if (message.id && message.type) recordExecution(message.id, target.clientId, message.type, message, "relay");
         SendToClient(target, JSON.stringify(message));
       } else if (message.id) {
         relayRequestOrigin.delete(message.id);

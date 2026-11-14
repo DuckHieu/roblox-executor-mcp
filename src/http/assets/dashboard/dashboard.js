@@ -94,6 +94,7 @@ const viewServer = $('viewServer');
 const viewSettings = $('viewSettings');
 const viewServerLogs = $('viewServerLogs');
 const viewScripts = $('viewScripts');
+const viewExecutions = $('viewExecutions');
 const topbarBack = $('topbarBack');
 const sidebarNavHome = $('sidebarNavHome');
 const sidebarNavClient = $('sidebarNavClient');
@@ -137,8 +138,23 @@ const FISSION_DEFAULT_OPTIONS = {
     optimizeIR: true,
     inferRobloxTypes: true,
     autoNameVariables: true,
-    omitFissionComments: false
+    omitFissionComments: false,
+    fissionDebugNotes: false
 };
+const FISSION_OPTION_GROUPS = [
+    { title: 'Types and naming', options: [
+        { key: 'inferTypes', label: 'Infer types', desc: 'Runs AST type inference and prints recovered Luau annotations.' },
+        { key: 'inferRobloxTypes', label: 'Infer Roblox types', desc: 'Uses the Roblox API model to type GetService, FindFirstChild and WaitForChild results.' },
+        { key: 'autoNameVariables', label: 'Auto-name variables', desc: 'Names locals from GetService, FindFirstChild and WaitForChild string arguments.' }
+    ] },
+    { title: 'Pipeline', options: [
+        { key: 'optimizeIR', label: 'Optimize IR', desc: 'Runs constant propagation to a fixpoint and AST cleanup passes. Disable if captured upvalues look wrong.' }
+    ] },
+    { title: 'Comments', options: [
+        { key: 'omitFissionComments', label: 'Omit Fission comments', desc: 'Drops informational comments Fission writes inside the output.' },
+        { key: 'fissionDebugNotes', label: 'Debug notes', desc: 'Appends Fission pipeline notes (CFA, SSA, AST) as a comment block at the end of the output.' }
+    ] }
+];
 const BRIDGE_HOST_ENDPOINT_TOKEN = '{{BridgeHost}}';
 const LUACID_DEFAULT_OPTIONS = {
     indent: 'tab',
@@ -158,8 +174,66 @@ const LUACID_DEFAULT_OPTIONS = {
     unfold_module_tables: false,
     keep_dead_functions: true,
     unicode_strings: true,
-    upvalue_comments: false
+    upvalue_comments: false,
+    conditional_bindings: 'off',
+    function_line_comments: false
 };
+const LUACID_OPTION_GROUPS = [
+    { title: 'Formatting', options: [
+        { key: 'indent', label: 'Indent', type: 'select', choices: [['tab', 'Tabs'], ['2', '2 spaces'], ['4', '4 spaces']] },
+        { key: 'conditional_bindings', label: 'Conditional bindings', type: 'select', choices: [['off', 'Off'], ['auto', 'Auto'], ['always', 'Always']], desc: 'Recovers if local and while local. Auto only recovers bindings whose line info matches.' }
+    ] },
+    { title: 'Naming and types', options: [
+        { key: 'type_annotations', label: 'Type annotations', type: 'select', choices: [['off', 'Off'], ['functions', 'Functions'], ['useful', 'Useful'], ['verbose', 'Verbose']], desc: 'How much recovered type information is printed.' },
+        { key: 'discard_names', label: 'Discarded names', type: 'select', choices: [['bare', 'Bare (_)'], ['named', 'Named (_name)'], ['named-except-loops', 'Named except loops']], desc: 'Naming for values that are assigned but never read.' },
+        { key: 'generated_names', label: 'Generated names', type: 'select', choices: [['readable', 'Readable'], ['compact', 'Compact']], desc: 'Fallback names when no debug or source name is known.' },
+        { key: 'inferred_name_case', label: 'Inferred name case', type: 'select', choices: [['preserve', 'Preserve'], ['camel', 'camelCase'], ['snake', 'snake_case'], ['pascal', 'PascalCase']], desc: 'Only applies to inferred names, recovered names are kept.' },
+        { key: 'prefer_const', label: 'Prefer const', desc: 'Prints unreassigned declarations with the Luau const keyword.' }
+    ] },
+    { title: 'Rewrites', options: [
+        { key: 'if_expressions', label: 'If expressions', desc: 'Emits an if-expression when a conditional only assigns one value.' },
+        { key: 'early_return', label: 'Early return', desc: 'Recovers function-level guard returns instead of a wrapping block.' },
+        { key: 'early_continue', label: 'Early continue', desc: 'Recovers guard-style continue instead of nesting the loop body.' },
+        { key: 'interpolated_strings', label: 'Interpolated strings', desc: 'Prints backtick interpolation instead of the format call.' },
+        { key: 'math_constants', label: 'Math constants', desc: 'Prints math.pi and similar instead of exact numeric literals.' }
+    ] },
+    { title: 'Cleanup and structure', options: [
+        { key: 'fold_single_use_temps', label: 'Fold single-use temps', desc: 'Folds a safe unnamed temporary into its only use.' },
+        { key: 'uninline_local_functions', label: 'Un-inline local functions', desc: 'Recovers compiler-inlined local function calls.' },
+        { key: 'reroll_unrolled_loops', label: 'Re-roll unrolled loops', desc: 'Rebuilds compiler-unrolled statement runs as loops.' },
+        { key: 'unfold_module_tables', label: 'Unfold module tables', desc: 'Unfolds a returned closure table into a named module.' },
+        { key: 'keep_dead_functions', label: 'Keep dead functions', desc: 'Keeps unused named closures that were likely in source.' }
+    ] },
+    { title: 'Strings and comments', options: [
+        { key: 'unicode_strings', label: 'Unicode strings', desc: 'Prints valid UTF-8 directly instead of byte escapes.' },
+        { key: 'upvalue_comments', label: 'Upvalue comments', desc: 'Adds capture comments above closures.' },
+        { key: 'function_line_comments', label: 'Function line comments', desc: 'Appends each function\'s original source definition line.' }
+    ] }
+];
+const ORACLE_OPTION_GROUPS = [
+    { title: 'Naming', options: [
+        { key: 'renamingType', label: 'Renaming', type: 'select', optional: true, choices: [['NONE', 'None'], ['UNIQUE', 'Unique'], ['UNIQUE_VALUE_BASED', 'Unique, value based']] }
+    ] },
+    { title: 'Sugar', options: [
+        { key: 'sugarLocalFunctions', label: 'Local functions', type: 'tristate', desc: 'Prints local function f() instead of local f = function().' },
+        { key: 'sugarRecursiveLocalFunctions', label: 'Recursive local functions', type: 'tristate' },
+        { key: 'sugarGlobalFunctions', label: 'Global functions', type: 'tristate' },
+        { key: 'sugarGenericFor', label: 'Generic for', type: 'tristate' },
+        { key: 'inlineWhileConditions', label: 'Inline while conditions', type: 'tristate' },
+        { key: 'swapConstantPosition', label: 'Swap constant position', type: 'tristate', desc: 'Moves constants to the right side of comparisons.' }
+    ] },
+    { title: 'Cleanup', options: [
+        { key: 'removeDotZero', label: 'Remove .0 from numbers', type: 'tristate' },
+        { key: 'removeUselessNumericForStep', label: 'Remove useless for step', type: 'tristate' },
+        { key: 'removeUselessReturnInFunction', label: 'Remove trailing return', type: 'tristate' },
+        { key: 'removeFunctionEntryNote', label: 'Remove function entry note', type: 'tristate' }
+    ] },
+    { title: 'Comments', options: [
+        { key: 'showFunctionLineDefined', label: 'Function line defined', type: 'tristate' },
+        { key: 'showFunctionDebugName', label: 'Function debug name', type: 'tristate' },
+        { key: 'upvalueComment', label: 'Upvalue comments', type: 'tristate' }
+    ] }
+];
 const DEFAULT_DECOMPILER_RUNTIME = {
     adaptiveFallback: true,
     loadBalanceSlowProviders: true,
@@ -168,6 +242,7 @@ const DEFAULT_DECOMPILER_RUNTIME = {
     cooldownMs: 60000,
     slowSuccessLimit: 3,
     timeoutLimit: 2,
+    localMaxMemoryMb: 4096,
     providerTimeoutsMs: {
         builtin: 8000,
         luaexpert: 10000,
@@ -306,12 +381,6 @@ function migrateFissionEndpoint(endpoint) {
     }
 }
 
-function fissionFlagEnabled(provider, name) {
-    const value = provider?.options?.[name];
-    if (typeof value === 'boolean') return value;
-    return FISSION_DEFAULT_OPTIONS[name] === true;
-}
-
 function withFissionContract(provider) {
     const options = provider.options && typeof provider.options === 'object' && !Array.isArray(provider.options)
         ? { ...provider.options }
@@ -324,9 +393,115 @@ function withFissionContract(provider) {
         optimizeIR: typeof options.optimizeIR === 'boolean' ? options.optimizeIR : FISSION_DEFAULT_OPTIONS.optimizeIR,
         inferRobloxTypes: typeof options.inferRobloxTypes === 'boolean' ? options.inferRobloxTypes : FISSION_DEFAULT_OPTIONS.inferRobloxTypes,
         autoNameVariables: typeof options.autoNameVariables === 'boolean' ? options.autoNameVariables : FISSION_DEFAULT_OPTIONS.autoNameVariables,
-        omitFissionComments: typeof options.omitFissionComments === 'boolean' ? options.omitFissionComments : FISSION_DEFAULT_OPTIONS.omitFissionComments
+        omitFissionComments: typeof options.omitFissionComments === 'boolean' ? options.omitFissionComments : FISSION_DEFAULT_OPTIONS.omitFissionComments,
+        fissionDebugNotes: typeof options.fissionDebugNotes === 'boolean' ? options.fissionDebugNotes : FISSION_DEFAULT_OPTIONS.fissionDebugNotes
     };
     return provider;
+}
+
+function decompilerOptionGroupsHtml(groups, values, defaults, idPrefix) {
+    return groups.map((group) => `
+        <div class="decompiler-option-group">
+            <div class="decompiler-option-group-title">${escapeHtml(group.title)}</div>
+            ${group.options.map((option) => {
+                const id = `${idPrefix}${option.key}`;
+                const value = values[option.key];
+                const changed = value !== defaults[option.key];
+                const resetBtn = `<button class="decompiler-option-reset" type="button" data-action="reset-decompiler-option" data-target="${escapeHtml(id)}" data-default="${escapeHtml(String(defaults[option.key] ?? ''))}" ${changed ? '' : 'hidden'} title="Reset to default">Reset</button>`;
+                const descHtml = option.desc ? `<div class="decompiler-option-desc">${escapeHtml(option.desc)}</div>` : '';
+                if (option.type === 'select' || option.type === 'tristate') {
+                    const choices = option.type === 'tristate' ? [['true', 'On'], ['false', 'Off']] : option.choices;
+                    const current = value == null ? '' : String(value);
+                    const known = choices.some(([choice]) => choice === current);
+                    const optionsHtml = [
+                        option.type === 'tristate' || option.optional ? `<option value="" ${current === '' ? 'selected' : ''}>Server default</option>` : '',
+                        ...choices.map(([choice, label]) => `<option value="${escapeHtml(choice)}" ${choice === current ? 'selected' : ''}>${escapeHtml(label)}</option>`),
+                        current && !known ? `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)}</option>` : ''
+                    ].join('');
+                    return `
+                        <div class="decompiler-option-row">
+                            <label class="decompiler-option-text" for="${escapeHtml(id)}">
+                                <span class="decompiler-option-label">${escapeHtml(option.label)} <code>${escapeHtml(option.key)}</code></span>
+                                ${descHtml}
+                            </label>
+                            ${resetBtn}
+                            <select class="decompiler-option-input" id="${escapeHtml(id)}" data-option-key="${escapeHtml(option.key)}" data-option-type="${option.type}">${optionsHtml}</select>
+                        </div>
+                    `;
+                }
+                return `
+                    <label class="decompiler-option-row" for="${escapeHtml(id)}">
+                        <span class="decompiler-option-text">
+                            <span class="decompiler-option-label">${escapeHtml(option.label)} <code>${escapeHtml(option.key)}</code></span>
+                            ${descHtml}
+                        </span>
+                        ${resetBtn}
+                        <span class="toggle-switch">
+                            <input type="checkbox" id="${escapeHtml(id)}" data-option-key="${escapeHtml(option.key)}" data-option-type="boolean" ${value === true ? 'checked' : ''}>
+                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                        </span>
+                    </label>
+                `;
+            }).join('')}
+        </div>
+    `).join('');
+}
+
+function decompilerOptionInputValue(input) {
+    if (input.dataset.optionType === 'boolean') return input.checked;
+    const raw = input.value.trim();
+    if (input.dataset.optionType === 'tristate') return raw === '' ? undefined : raw === 'true';
+    return raw === '' ? undefined : raw;
+}
+
+function readDecompilerOptionInputs(root) {
+    const values = {};
+    root?.querySelectorAll('[data-option-key]').forEach((input) => {
+        const value = decompilerOptionInputValue(input);
+        if (value !== undefined) values[input.dataset.optionKey] = value;
+    });
+    return values;
+}
+
+function decompilerOptionKeys(groups) {
+    return new Set(groups.flatMap((group) => group.options.map((option) => option.key)));
+}
+
+function decompilerExtraOptions(options, groups, ignored = []) {
+    const known = decompilerOptionKeys(groups);
+    return Object.fromEntries(Object.entries(options || {}).filter(([key]) => !known.has(key) && !ignored.includes(key)));
+}
+
+function decompilerExtraOptionsHtml(id, extras) {
+    const hasExtras = Object.keys(extras).length > 0;
+    return `
+        <details class="decompiler-option-extra" ${hasExtras ? 'open' : ''}>
+            <summary>Extra options JSON</summary>
+            <textarea id="${escapeHtml(id)}" rows="4" placeholder="{}">${hasExtras ? escapeHtml(formatSettingsJson(extras)) : ''}</textarea>
+        </details>
+    `;
+}
+
+function readDecompilerExtraOptions(id) {
+    const raw = ($(id)?.value || '').trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Extra options must be a JSON object');
+    return parsed;
+}
+
+function refreshDecompilerOptionResetState(input) {
+    const row = input?.closest('.decompiler-option-row');
+    const reset = row?.querySelector('[data-action="reset-decompiler-option"]');
+    if (!reset) return;
+    const value = decompilerOptionInputValue(input);
+    reset.hidden = (value === undefined ? '' : String(value)) === reset.dataset.default;
+}
+
+function resetDecompilerOptionInput(input, fallback) {
+    if (input.dataset.optionType === 'boolean') input.checked = fallback === 'true';
+    else input.value = fallback;
+    refreshDecompilerOptionResetState(input);
 }
 
 function setShinyMode(provider, mode, preserveCustomEndpoint = false) {
@@ -398,7 +573,7 @@ function updateUptime() {
 setInterval(updateUptime, 1000);
 
 /* ── View switching ──────────────────────────────────────── */
-const allViews = () => [viewClients, viewOverview, viewTools, viewServer, viewSettings, viewServerLogs, viewScripts];
+const allViews = () => [viewClients, viewOverview, viewTools, viewServer, viewSettings, viewServerLogs, viewScripts, viewExecutions];
 
 function setSidebarMode(mode) {
     dashboardMode = mode;
@@ -414,7 +589,7 @@ function showView(name) {
         v.style.display = 'none';
         v.classList.remove('view--entering');
     });
-    const labels = {clients:'Clients',server:'Server','server-logs':'Logs',settings:'Settings',overview:'Overview',tools:'Tools',scripts:'Scripts'};
+    const labels = {clients:'Clients',server:'Server','server-logs':'Logs',settings:'Settings',overview:'Overview',tools:'Tools',scripts:'Scripts',executions:'Executions'};
     topbarSection.textContent = labels[name] || name;
 
     let targetView = null;
@@ -423,6 +598,7 @@ function showView(name) {
     else if (name === 'server-logs') { targetView = viewServerLogs; viewServerLogs.style.display = 'block'; fetchServerLogs(); }
     else if (name === 'settings') { targetView = viewSettings; viewSettings.style.display = 'block'; loadSettings(); }
     else if (name === 'overview') { targetView = viewOverview; viewOverview.style.display = 'block'; }
+    else if (name === 'executions') { targetView = viewExecutions; viewExecutions.style.display = 'block'; fetchExecutions(); }
     else if (name === 'tools') { 
         targetView = viewTools;
         viewTools.style.display = 'block'; 
@@ -1043,6 +1219,180 @@ $('serverLogsLiveBtn').addEventListener('click', () => {
     btn.classList.toggle('logs-btn--live', serverLogsLive);
 });
 
+/* ── Executions ──────────────────────────────────────────── */
+let executionsLive = true;
+let executionsData = [];
+let executionsSelectedId = null;
+let executionsDetailKey = '';
+let executionsRequestId = 0;
+
+const EXECUTION_STATUS_LABELS = { pending: 'Running', ok: 'Returned', error: 'Error', sent: 'Sent' };
+const EXECUTION_ORIGIN_LABELS = { mcp: 'AI', relay: 'AI relay', dashboard: 'Dashboard' };
+
+function executionToolLabel(entry) {
+    if (entry.type === 'get-data-by-code') return 'data';
+    return entry.label ? 'file' : 'execute';
+}
+
+function executionPreview(entry) {
+    if (entry.label) return entry.label.split(/[\\/]/).pop();
+    const line = entry.source.split(/\r?\n/).map(l => l.trim()).find(l => l && !l.startsWith('--'));
+    return line || '(empty)';
+}
+
+function resetExecutionsState() {
+    executionsData = [];
+    executionsSelectedId = null;
+    executionsDetailKey = '';
+    executionsRequestId += 1;
+    const list = $('executionsList');
+    if (list) list.innerHTML = '<div class="logs-empty">No executions yet</div>';
+    const detail = $('executionsDetail');
+    if (detail) detail.innerHTML = '<div class="logs-empty">Select an execution to see its code</div>';
+}
+
+async function fetchExecutions() {
+    if (!selectedClientId) return;
+    const requestId = ++executionsRequestId;
+    try {
+        const res = await dashboardApiFetch(`/api/executions?clientId=${encodeURIComponent(selectedClientId)}&limit=200`);
+        const data = await res.json();
+        if (requestId !== executionsRequestId) return;
+        executionsData = Array.isArray(data.executions) ? data.executions : [];
+        renderExecutions();
+    } catch(e) {}
+}
+
+function renderExecutions() {
+    const list = $('executionsList');
+    if (!list) return;
+    if (!executionsData.length) {
+        list.innerHTML = '<div class="logs-empty">No executions yet</div>';
+        executionsSelectedId = null;
+        renderExecutionDetail();
+        return;
+    }
+    if (!executionsData.some(e => e.id === executionsSelectedId)) executionsSelectedId = executionsData[0].id;
+    const savedScroll = list.scrollTop;
+    list.innerHTML = executionsData.map(entry => `
+        <div class="logs-row executions-grid executions-row ${entry.id === executionsSelectedId ? 'executions-row--active' : ''}" data-execution-id="${escapeHtml(entry.id)}">
+            <div class="logs-col logs-col--time">${formatTimeFull(entry.startedAt)}</div>
+            <div class="logs-col"><span class="executions-tool executions-tool--${executionToolLabel(entry)}">${executionToolLabel(entry)}</span></div>
+            <div class="logs-col executions-preview">
+                <span class="executions-status-dot executions-status-dot--${escapeHtml(entry.status)}" title="${escapeHtml(EXECUTION_STATUS_LABELS[entry.status] || entry.status)}"></span>
+                <span class="executions-preview-text">${escapeHtml(executionPreview(entry))}</span>
+            </div>
+        </div>
+    `).join('');
+    list.scrollTop = savedScroll;
+    renderExecutionDetail();
+}
+
+function renderExecutionDetail() {
+    const detail = $('executionsDetail');
+    if (!detail) return;
+    const entry = executionsData.find(e => e.id === executionsSelectedId);
+    if (!entry) {
+        executionsDetailKey = '';
+        detail.innerHTML = '<div class="logs-empty">Select an execution to see its code</div>';
+        return;
+    }
+    const key = `${entry.id}:${entry.status}:${entry.finishedAt || ''}`;
+    if (key === executionsDetailKey) return;
+    executionsDetailKey = key;
+
+    const lines = entry.source.split(/\r?\n/);
+    const meta = [
+        EXECUTION_ORIGIN_LABELS[entry.origin] || entry.origin,
+        entry.threadContext != null ? `identity ${entry.threadContext}` : '',
+        `${lines.length} line${lines.length === 1 ? '' : 's'}`,
+        entry.finishedAt && entry.type === 'get-data-by-code' ? `${Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt))}ms` : '',
+    ].filter(Boolean).join(', ');
+    const resultText = entry.error || entry.output;
+    const resultHtml = entry.type === 'get-data-by-code' || entry.error ? `
+        <div class="executions-result-head">
+            <span>${entry.error ? 'Error' : 'Returned'}</span>
+            ${entry.status === 'pending' ? '<span class="executions-result-note">Waiting for the client...</span>' : ''}
+        </div>
+        <pre class="executions-result ${entry.error ? 'executions-result--error' : ''}">${escapeHtml(resultText ?? (entry.status === 'pending' ? '' : 'nil'))}</pre>
+    ` : '';
+
+    detail.innerHTML = `
+        <div class="executions-detail-head">
+            <div class="executions-detail-title">
+                <span class="executions-status-dot executions-status-dot--${escapeHtml(entry.status)}"></span>
+                <span>${escapeHtml(entry.label || EXECUTION_STATUS_LABELS[entry.status] || entry.status)}</span>
+                <span class="executions-detail-meta">${escapeHtml(meta)}</span>
+            </div>
+            <div class="logs-controls">
+                <button class="logs-btn" type="button" data-execution-action="copy">Copy</button>
+                <button class="logs-btn" type="button" data-execution-action="rerun">Re-run</button>
+            </div>
+        </div>
+        <div class="scripts-code-wrap executions-code">
+            <div class="scripts-code-inner">
+                <div class="scripts-code-gutter">${lines.map((_, i) => `<span>${i + 1}</span>`).join('')}</div>
+                <pre class="scripts-code-pre"><code class="language-lua" id="executionsCodeBody"></code></pre>
+            </div>
+        </div>
+        ${entry.sourceTruncated ? '<div class="executions-result-note executions-truncated">Source truncated to 64 KB</div>' : ''}
+        ${resultHtml}
+    `;
+    const codeEl = $('executionsCodeBody');
+    codeEl.textContent = entry.source;
+    if (typeof hljs !== 'undefined') hljs.highlightElement(codeEl);
+}
+
+$('executionsList').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-execution-id]');
+    if (!row) return;
+    executionsSelectedId = row.dataset.executionId;
+    $('executionsList').querySelectorAll('.executions-row').forEach(r => r.classList.toggle('executions-row--active', r === row));
+    renderExecutionDetail();
+});
+
+$('executionsDetail').addEventListener('click', async (e) => {
+    const action = e.target.closest('[data-execution-action]')?.dataset.executionAction;
+    const entry = executionsData.find(x => x.id === executionsSelectedId);
+    if (!action || !entry) return;
+    if (action === 'copy') {
+        try {
+            await writeClipboardText(entry.source);
+            showToast('Code copied', 'success');
+        } catch {
+            showToast('Failed to copy code', 'error');
+        }
+        return;
+    }
+    try {
+        const res = await dashboardApiFetch('/api/tool', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: entry.type, clientId: selectedClientId, code: entry.source })
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        showToast('Code re-run on the client', 'success');
+        fetchExecutions();
+    } catch(err) {
+        showToast(`Re-run failed: ${err.message || err}`, 'error');
+        fetchExecutions();
+    }
+});
+
+$('executionsClearBtn').addEventListener('click', async () => {
+    if (!selectedClientId) return;
+    await dashboardApiFetch(`/api/executions?clientId=${encodeURIComponent(selectedClientId)}`, { method: 'DELETE' });
+    resetExecutionsState();
+    showToast('Execution history cleared', 'info');
+});
+
+$('executionsLiveBtn').addEventListener('click', () => {
+    executionsLive = !executionsLive;
+    $('executionsLiveBtn').classList.toggle('logs-btn--live', executionsLive);
+    if (executionsLive) fetchExecutions();
+});
+
 /* ── Scripts view ────────────────────────────────────────── */
 let scriptsData = [];
 let scriptsSearchQuery = '';
@@ -1073,6 +1423,7 @@ function updateScriptsExportButton() {
 }
 
 function resetScriptsState() {
+    resetExecutionsState();
     scriptsData = [];
     scriptsSearchQuery = '';
     scriptsSearchRequestId += 1;
@@ -2237,6 +2588,7 @@ async function loadDecompilerSettings() {
         decompilerSettings = data;
         normalizeDecompilerState();
         renderDecompilerSettings();
+        refreshDecompilerVersions();
     } catch(e) {
         showToast('Failed to load decompiler settings', 'error');
     }
@@ -2248,7 +2600,7 @@ async function refreshDecompilerHealth() {
 
     decompilerHealthRefreshInFlight = true;
     try {
-        const res = await dashboardApiFetch('/api/decompiler-settings', { cache: 'no-store' });
+        const res = await dashboardApiFetch('/api/decompiler-settings', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
         if (!res.ok) return;
         const data = await res.json();
         decompilerSettings.health = data.health || null;
@@ -2400,6 +2752,7 @@ function normalizeDecompilerRuntime(value) {
         cooldownMs: Math.round(clampRuntimeNumber(input.cooldownMs, defaults.cooldownMs, 5000, 600000)),
         slowSuccessLimit: Math.round(clampRuntimeNumber(input.slowSuccessLimit, defaults.slowSuccessLimit, 1, 20)),
         timeoutLimit: Math.round(clampRuntimeNumber(input.timeoutLimit, defaults.timeoutLimit, 1, 20)),
+        localMaxMemoryMb: Math.round(clampRuntimeNumber(input.localMaxMemoryMb, defaults.localMaxMemoryMb, 0, 65536)),
         providerTimeoutsMs
     };
 }
@@ -2410,11 +2763,16 @@ function formatRuntimeSliderValue(value, format) {
     if (format === 'seconds') {
         return Number.isInteger(number) ? `${number}s` : `${number.toFixed(1)}s`;
     }
+    if (format === 'megabytes') {
+        return number <= 0 ? 'Off' : `${Math.round(number)} MB`;
+    }
     return String(Math.round(number));
 }
 
 function updateRuntimeSliderValue(input) {
     if (!input) return;
+    const min = Number(input.min) || 0, max = Number(input.max) || 100;
+    input.style.setProperty('--range-fill', `${((Number(input.value) - min) / (max - min || 1)) * 100}%`);
     const outputId = input.dataset.runtimeOutput;
     const output = outputId ? $(outputId) : null;
     if (!output) return;
@@ -2431,10 +2789,8 @@ function setRuntimeSliderValue(id, value) {
 function renderDecompilerRuntimeAdvanced() {
     const fields = $('decompilerRuntimeAdvancedFields');
     const toggle = $('decompilerRuntimeAdvancedToggle');
-    const chevron = $('decompilerRuntimeAdvancedChevron');
     if (fields) fields.hidden = !decompilerRuntimeAdvancedOpen;
     if (toggle) toggle.setAttribute('aria-expanded', decompilerRuntimeAdvancedOpen ? 'true' : 'false');
-    if (chevron) chevron.textContent = decompilerRuntimeAdvancedOpen ? '^' : 'v';
 }
 
 function renderDecompilerRuntimeSettings() {
@@ -2450,6 +2806,7 @@ function renderDecompilerRuntimeSettings() {
     setRuntimeSliderValue('decompilerCooldown', runtime.cooldownMs / 1000);
     setRuntimeSliderValue('decompilerSlowLimit', runtime.slowSuccessLimit);
     setRuntimeSliderValue('decompilerTimeoutLimit', runtime.timeoutLimit);
+    setRuntimeSliderValue('decompilerLocalMaxMemory', runtime.localMaxMemoryMb);
     renderDecompilerRuntimeAdvanced();
 }
 
@@ -2603,7 +2960,7 @@ function decompilerRowHtml(id, index) {
             <button class="decompiler-drag-handle" type="button" aria-label="${locked ? 'Provider is locked' : 'Drag to reorder'}" aria-disabled="${locked ? 'true' : 'false'}">${dragSvg}</button>
             <div class="decompiler-rank">#${index + 1}</div>
             <div class="decompiler-provider-copy">
-                <div class="decompiler-provider-name">${escapeHtml(ui.label)}</div>
+                <div class="decompiler-provider-name">${escapeHtml(ui.label)}${decompilerRowVersionHtml(id, provider)}</div>
                 <div class="decompiler-provider-meta">${escapeHtml(meta)}</div>
                 ${decompilerHealthHtml(id)}
             </div>
@@ -2681,6 +3038,7 @@ function collectDecompilerRuntimeSettings() {
         cooldownMs: secondsField('decompilerCooldown', current.cooldownMs, 5000, 600000),
         slowSuccessLimit: Math.round(clampRuntimeNumber($('decompilerSlowLimit')?.value, current.slowSuccessLimit, 1, 20)),
         timeoutLimit: Math.round(clampRuntimeNumber($('decompilerTimeoutLimit')?.value, current.timeoutLimit, 1, 20)),
+        localMaxMemoryMb: Math.round(clampRuntimeNumber($('decompilerLocalMaxMemory')?.value, current.localMaxMemoryMb, 0, 65536)),
         providerTimeoutsMs: { ...current.providerTimeoutsMs }
     };
 }
@@ -3062,6 +3420,7 @@ function openDecompilerProviderModal(id, options = {}) {
         : isCustomDecompilerProviderId(id)
             ? customProviderModalHtml(provider)
             : endpointProviderModalHtml(id, provider);
+    renderDecompilerModalVersion(id);
     $('decompilerProviderModal').classList.add('open');
     if (isCustomDecompilerProviderId(id)) {
         customProviderEditor?.destroy();
@@ -3123,12 +3482,16 @@ function luacidProviderModalHtml(provider) {
                 <label>HTTP endpoint</label>
                 <input type="url" id="decompilerModalLuacidEndpoint" value="${escapeHtml(provider.endpoint || 'https://api.luacid.dev/decompile')}" placeholder="https://api.luacid.dev/decompile">
             </div>
-            <div class="settings-field">
-                <label>Decompiler options JSON</label>
-                <textarea id="decompilerModalLuacidOptions" rows="7" placeholder='{"indent":"tab","type_annotations":"functions"}'>${escapeHtml(formatSettingsJson(options))}</textarea>
-            </div>
         </div>
-        <div class="decompiler-modal-note">Options are sent as Luacid query parameters and WebSocket request options.</div>
+        <div class="decompiler-option-panel" id="decompilerModalLuacidOptions">
+            <div class="decompiler-option-panel-head">
+                <span>Decompiler options</span>
+                <button class="decompiler-option-reset" type="button" data-action="reset-all-decompiler-options">Reset all</button>
+            </div>
+            ${decompilerOptionGroupsHtml(LUACID_OPTION_GROUPS, options, LUACID_DEFAULT_OPTIONS, 'decompilerModalLuacidOpt_')}
+            ${decompilerExtraOptionsHtml('decompilerModalLuacidExtraOptions', decompilerExtraOptions(options, LUACID_OPTION_GROUPS))}
+        </div>
+        <div class="decompiler-modal-note">Options are sent as Luacid query parameters and WebSocket request options. See <a href="https://luacid.dev/docs/decompile" target="_blank" rel="noreferrer">Luacid docs</a>.</div>
         <div class="decompiler-modal-footer">
             <span class="decompiler-modal-note" data-provider-save-status>Saved automatically</span>
             <button class="modal-btn modal-btn--cancel" type="button" data-action="close-provider-modal">Close</button>
@@ -3139,7 +3502,7 @@ function luacidProviderModalHtml(provider) {
 function oracleProviderModalHtml(provider) {
     const maskedKey = provider.apiKey || (provider.apiKeySet ? '••••••••' : '');
     const version = provider.version == null ? '' : String(provider.version);
-    const options = formatSettingsJson(provider.options);
+    const options = provider.options && typeof provider.options === 'object' && !Array.isArray(provider.options) ? provider.options : {};
     const purchaseUrl = providerUi('oracle').purchaseUrl || '#';
     return `
         <div class="settings-field">
@@ -3155,12 +3518,16 @@ function oracleProviderModalHtml(provider) {
                 <label>Version</label>
                 <input type="text" id="decompilerModalOracleVersion" value="${escapeHtml(version)}" placeholder="server default">
             </div>
-            <div class="settings-field">
-                <label>Options JSON</label>
-                <textarea id="decompilerModalOracleOptions" rows="6" placeholder="{}">${escapeHtml(options)}</textarea>
-            </div>
         </div>
-        <div class="decompiler-modal-note">The Oracle key is stored locally and sent to Roblox connectors that use this provider.</div>
+        <div class="decompiler-option-panel" id="decompilerModalOracleOptions">
+            <div class="decompiler-option-panel-head">
+                <span>Decompiler options</span>
+                <button class="decompiler-option-reset" type="button" data-action="reset-all-decompiler-options">Reset all</button>
+            </div>
+            ${decompilerOptionGroupsHtml(ORACLE_OPTION_GROUPS, options, {}, 'decompilerModalOracleOpt_')}
+            ${decompilerExtraOptionsHtml('decompilerModalOracleExtraOptions', decompilerExtraOptions(options, ORACLE_OPTION_GROUPS))}
+        </div>
+        <div class="decompiler-modal-note">The Oracle key is stored locally and sent to Roblox connectors that use this provider. Options left on server default are not sent.</div>
         <div class="decompiler-modal-footer">
             <span class="decompiler-modal-note" data-provider-save-status>Saved automatically</span>
             <button class="modal-btn modal-btn--cancel" type="button" data-action="close-provider-modal">Close</button>
@@ -3216,9 +3583,46 @@ function decompilerSetupRegionHtml(id, provider) {
 }
 
 function refreshActiveDecompilerSetupRegion(id) {
+    renderDecompilerRowVersion(id);
     if (decompilerModalProviderId !== id) return;
     const region = $('decompilerProviderBody')?.querySelector('.decompiler-setup-region');
     if (region) region.outerHTML = decompilerSetupRegionHtml(id, ensureDecompilerProvider(id));
+    renderDecompilerModalVersion(id);
+}
+
+function decompilerVersionInfo(id, provider) {
+    if (id === 'oracle') return provider.version == null ? null : { version: `v${provider.version}`, title: 'Pinned API version' };
+    if (!providerUi(id).setupLabel) return null;
+    if (id === 'shiny' && shinyMode(provider) !== 'local') return null;
+    const state = decompilerSetupState[id] || {};
+    if (!state.installed || !state.version) return null;
+    const outdated = Boolean(state.latestVersion && state.latestVersion !== state.version);
+    return { version: state.version, outdated, title: outdated ? `Update available: ${state.latestVersion}` : 'Up to date' };
+}
+
+function decompilerRowVersionHtml(id, provider) {
+    const info = decompilerVersionInfo(id, provider);
+    return `<span class="decompiler-provider-version" title="${escapeHtml(info?.title || '')}" ${info ? '' : 'hidden'}>${escapeHtml(info?.version || '')}</span>`;
+}
+
+function renderDecompilerRowVersion(id) {
+    const row = $('settingsDecompilerList')?.querySelector(`.decompiler-provider-row[data-provider-id="${CSS.escape(id)}"] .decompiler-provider-version`);
+    if (row) row.outerHTML = decompilerRowVersionHtml(id, ensureDecompilerProvider(id));
+}
+
+function renderDecompilerModalVersion(id) {
+    if (decompilerModalProviderId !== id) return;
+    const badge = $('decompilerProviderModalVersion');
+    if (!badge) return;
+    const info = decompilerVersionInfo(id, ensureDecompilerProvider(id));
+    badge.textContent = info?.version || '';
+    badge.title = info?.title || '';
+    badge.hidden = !info;
+    badge.classList.toggle('decompiler-version-badge--outdated', Boolean(info?.outdated));
+}
+
+function refreshDecompilerVersions() {
+    activeDecompilerOrder().forEach(id => refreshDecompilerSetupStatus(id));
 }
 
 function decompilerSetupDescription(id, setupState) {
@@ -3281,15 +3685,12 @@ function endpointProviderModalHtml(id, provider) {
                 <button class="settings-provider-btn ${fissionMode === 'vanilla' ? 'settings-provider-btn--active' : ''}" type="button" data-action="set-fission-mode" data-mode="vanilla">Vanilla</button>
             </div>
         </div>
-        <button class="decompiler-advanced-toggle" type="button" data-action="toggle-provider-advanced">Decompiler flags <span>${decompilerAdvancedOpen ? '^' : 'v'}</span></button>
-        <div class="decompiler-advanced-grid" id="decompilerAdvancedFields" ${decompilerAdvancedOpen ? '' : 'hidden'}>
-            <div class="decompiler-flag-list">
-                <label class="decompiler-flag"><input type="checkbox" id="decompilerModalFissionInferTypes" ${fissionFlagEnabled(fission, 'inferTypes') ? 'checked' : ''}> Infer types</label>
-                <label class="decompiler-flag"><input type="checkbox" id="decompilerModalFissionOptimizeIR" ${fissionFlagEnabled(fission, 'optimizeIR') ? 'checked' : ''}> Optimize IR</label>
-                <label class="decompiler-flag"><input type="checkbox" id="decompilerModalFissionInferRobloxTypes" ${fissionFlagEnabled(fission, 'inferRobloxTypes') ? 'checked' : ''}> Infer Roblox types</label>
-                <label class="decompiler-flag"><input type="checkbox" id="decompilerModalFissionAutoNameVariables" ${fissionFlagEnabled(fission, 'autoNameVariables') ? 'checked' : ''}> Auto-name variables</label>
-                <label class="decompiler-flag"><input type="checkbox" id="decompilerModalFissionOmitComments" ${fissionFlagEnabled(fission, 'omitFissionComments') ? 'checked' : ''}> Omit Fission comments</label>
+        <div class="decompiler-option-panel" id="decompilerModalFissionOptions">
+            <div class="decompiler-option-panel-head">
+                <span>Decompiler flags</span>
+                <button class="decompiler-option-reset" type="button" data-action="reset-all-decompiler-options">Reset all</button>
             </div>
+            ${decompilerOptionGroupsHtml(FISSION_OPTION_GROUPS, fission.options, FISSION_DEFAULT_OPTIONS, 'decompilerModalFission_')}
         </div>
     ` : '';
     return `
@@ -3341,7 +3742,8 @@ async function refreshDecompilerSetupStatus(id) {
     if (!shouldShowDecompilerSetupPanel(id, provider)) return;
     if (decompilerSetupState[id]?.running) return;
 
-    const endpoint = endpointToMcpHostValue($('decompilerModalEndpoint')?.value || provider.endpoint || '');
+    const modalEndpoint = decompilerModalProviderId === id ? $('decompilerModalEndpoint')?.value : '';
+    const endpoint = endpointToMcpHostValue(modalEndpoint || provider.endpoint || '');
     decompilerSetupState[id] = {
         ...(decompilerSetupState[id] || {}),
         checking: true,
@@ -3366,6 +3768,9 @@ async function refreshDecompilerSetupStatus(id) {
             installed: data.installed === true,
             binaryExists: data.binaryExists === true,
             serverRunning: data.serverRunning === true,
+            version: data.version || null,
+            latestVersion: data.latestVersion || null,
+            updatedAt: data.updatedAt || null,
             details: decompilerSetupStatusText(data)
         };
     } catch(e) {
@@ -3411,6 +3816,9 @@ async function runDecompilerProviderSetup(id) {
             installed: ok ? true : decompilerSetupState[id]?.installed === true,
             binaryExists: ok ? true : decompilerSetupState[id]?.binaryExists === true,
             serverRunning: ok ? Boolean(data.started || data.alreadyRunning) : decompilerSetupState[id]?.serverRunning === true,
+            version: data.version || decompilerSetupState[id]?.version || null,
+            latestVersion: data.version || decompilerSetupState[id]?.latestVersion || null,
+            updatedAt: ok ? new Date().toISOString() : decompilerSetupState[id]?.updatedAt || null,
             details: decompilerSetupResultText(data)
         };
 
@@ -3472,17 +3880,16 @@ async function saveDecompilerProviderModal(options = {}) {
         }
         const version = ($('decompilerModalOracleVersion')?.value || '').trim();
         provider.version = version ? Number(version) : null;
-        const rawOptions = ($('decompilerModalOracleOptions')?.value || '').trim();
+        renderDecompilerModalVersion(id);
+        renderDecompilerRowVersion(id);
         try {
-            provider.options = rawOptions ? JSON.parse(rawOptions) : {};
-        } catch(e) {
-            setDecompilerProviderSaveStatus('Not saved: options must be valid JSON.', true);
-            if (!options.silent) showToast('Oracle options must be valid JSON', 'error');
-            return false;
-        }
-        if (!provider.options || typeof provider.options !== 'object' || Array.isArray(provider.options)) {
-            setDecompilerProviderSaveStatus('Not saved: options must be a JSON object.', true);
-            if (!options.silent) showToast('Oracle options must be a JSON object', 'error');
+            provider.options = {
+                ...readDecompilerExtraOptions('decompilerModalOracleExtraOptions'),
+                ...readDecompilerOptionInputs($('decompilerModalOracleOptions'))
+            };
+        } catch {
+            setDecompilerProviderSaveStatus('Not saved: extra options must be a JSON object.', true);
+            if (!options.silent) showToast('Oracle extra options must be a JSON object', 'error');
             return false;
         }
     } else if (id === 'luacid') {
@@ -3493,10 +3900,11 @@ async function saveDecompilerProviderModal(options = {}) {
             provider.apiKeyDirty = true;
         }
         provider.endpoint = endpointToMcpHostValue($('decompilerModalLuacidEndpoint')?.value || '');
-        const rawOptions = ($('decompilerModalLuacidOptions')?.value || '').trim();
         try {
-            const parsed = rawOptions ? JSON.parse(rawOptions) : {};
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+            const parsed = {
+                ...readDecompilerExtraOptions('decompilerModalLuacidExtraOptions'),
+                ...readDecompilerOptionInputs($('decompilerModalLuacidOptions'))
+            };
             const transport = ['http', 'websocket'].includes($('decompilerModalLuacidTransport')?.value)
                 ? $('decompilerModalLuacidTransport').value
                 : 'auto';
@@ -3506,8 +3914,8 @@ async function saveDecompilerProviderModal(options = {}) {
                 transportExplicit: transport !== 'auto'
             };
         } catch {
-            setDecompilerProviderSaveStatus('Not saved: options must be a JSON object.', true);
-            if (!options.silent) showToast('Luacid options must be a JSON object', 'error');
+            setDecompilerProviderSaveStatus('Not saved: extra options must be a JSON object.', true);
+            if (!options.silent) showToast('Luacid extra options must be a JSON object', 'error');
             return false;
         }
     } else if (isCustomDecompilerProviderId(id)) {
@@ -3541,12 +3949,8 @@ async function saveDecompilerProviderModal(options = {}) {
                 : 'roblox';
             provider.options = {
                 ...(provider.options && typeof provider.options === 'object' && !Array.isArray(provider.options) ? provider.options : {}),
-                mode,
-                inferTypes: $('decompilerModalFissionInferTypes')?.checked === true,
-                optimizeIR: $('decompilerModalFissionOptimizeIR')?.checked === true,
-                inferRobloxTypes: $('decompilerModalFissionInferRobloxTypes')?.checked === true,
-                autoNameVariables: $('decompilerModalFissionAutoNameVariables')?.checked === true,
-                omitFissionComments: $('decompilerModalFissionOmitComments')?.checked === true
+                ...readDecompilerOptionInputs($('decompilerModalFissionOptions')),
+                mode
             };
         }
         const endpoint = endpointToMcpHostValue($('decompilerModalEndpoint')?.value || '');
@@ -3680,15 +4084,32 @@ $('decompilerProviderBody').addEventListener('click', (e) => {
     } else if (action === 'set-fission-mode') {
         const provider = ensureDecompilerProvider('fission');
         withFissionContract(provider);
+        provider.options = { ...provider.options, ...readDecompilerOptionInputs($('decompilerModalFissionOptions')) };
         provider.options.mode = e.target.dataset.mode === 'vanilla' ? 'vanilla' : 'roblox';
         openDecompilerProviderModal('fission');
+        scheduleDecompilerProviderAutoSave(100);
+    } else if (action === 'reset-decompiler-option') {
+        const button = e.target.closest('[data-action="reset-decompiler-option"]');
+        const input = $(button.dataset.target);
+        if (input) resetDecompilerOptionInput(input, button.dataset.default);
+        scheduleDecompilerProviderAutoSave(100);
+    } else if (action === 'reset-all-decompiler-options') {
+        const panel = e.target.closest('.decompiler-option-panel');
+        panel?.querySelectorAll('[data-action="reset-decompiler-option"]').forEach((button) => {
+            const input = $(button.dataset.target);
+            if (input) resetDecompilerOptionInput(input, button.dataset.default);
+        });
+        const extra = panel?.querySelector('.decompiler-option-extra textarea');
+        if (extra) extra.value = '';
         scheduleDecompilerProviderAutoSave(100);
     }
 });
 $('decompilerProviderBody').addEventListener('input', (e) => {
+    if (e.target.matches?.('[data-option-key]')) refreshDecompilerOptionResetState(e.target);
     if (!e.target.closest('#customProviderEditorRoot')) scheduleDecompilerProviderAutoSave();
 });
 $('decompilerProviderBody').addEventListener('change', (e) => {
+    if (e.target.matches?.('[data-option-key]')) refreshDecompilerOptionResetState(e.target);
     if (!e.target.closest('#customProviderEditorRoot')) scheduleDecompilerProviderAutoSave(150);
 });
 document.addEventListener('click', (e) => {
@@ -3801,6 +4222,7 @@ async function updateStatus() {
             fetchServerLogs();
         } else if (dashboardMode === 'client' && selectedClientId) {
             updateOverview();
+            if (currentView === 'executions' && executionsLive) fetchExecutions();
         }
     } catch (e) {}
 }

@@ -17,6 +17,7 @@ import {
 } from "../../../shared/startup-status.mjs";
 import { processIsRunning } from "../../../shared/update-status.mjs";
 import { readJsonBody } from "../../body.js";
+import { logServerEvent } from "../../server-logs.js";
 
 const STARTUP_WORKER_PATH = fileURLToPath(
   new URL("../../../updater/dashboard-startup-worker.mjs", import.meta.url)
@@ -158,6 +159,7 @@ export async function POST(
       return;
     }
     child.unref();
+    logServerEvent("info", `[Settings] ${body.enabled ? "Enabling" : "Disabling"} startup with the computer.`);
     await writeStartupStatus({
       ...starting,
       workerPid: child.pid,
@@ -189,6 +191,7 @@ export async function POST(
     });
     try {
       const result = await Promise.race([operation, timeout]);
+      logServerEvent("info", `[Settings] Roblox MCP skill installed for ${targets.map((target) => target.harnessName).join(", ")}.`);
       json(res, 200, {
         ok: true,
         installedAgentIds: result.installedAgentIds,

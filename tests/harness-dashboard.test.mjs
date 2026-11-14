@@ -823,8 +823,10 @@ test("dashboard exposes Fission JSON contract controls", async () => {
 
   assert.match(dashboardScript, /http:\/\/localhost:8080\/decompile/);
   assert.match(dashboardScript, /FISSION_LEGACY_LOCAL_ENDPOINT/);
-  assert.match(dashboardScript, /decompilerModalFissionInferTypes/);
-  assert.match(dashboardScript, /decompilerModalFissionInferRobloxTypes/);
+  assert.match(dashboardScript, /const FISSION_OPTION_GROUPS = \[/);
+  for (const flag of ["inferTypes", "optimizeIR", "inferRobloxTypes", "autoNameVariables", "omitFissionComments", "fissionDebugNotes"]) {
+    assert.match(dashboardScript, new RegExp(`key: '${flag}'`));
+  }
   assert.match(dashboardScript, /data-action="set-fission-mode"/);
   assert.equal(
     [...dashboardScript.matchAll(/http:\/\/localhost:3001\/luau\/decompile/g)].length,
@@ -844,6 +846,10 @@ test("dashboard exposes Luacid transport, options, and both key links", async ()
   assert.match(dashboardScript, /decompilerModalLuacidOptions/);
   assert.match(dashboardScript, /Automatic \(WebSocket with a key\)/);
   assert.match(dashboardScript, /const LUACID_DEFAULT_OPTIONS = \{/);
+  assert.match(dashboardScript, /const LUACID_OPTION_GROUPS = \[/);
+  assert.match(dashboardScript, /key: 'conditional_bindings'/);
+  assert.match(dashboardScript, /key: 'function_line_comments'/);
+  assert.match(dashboardScript, /const ORACLE_OPTION_GROUPS = \[/);
   assert.match(dashboardScript, /decompilerAdvancedOpen = false/);
 });
 

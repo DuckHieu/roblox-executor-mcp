@@ -52,6 +52,7 @@ export interface DecompilerRuntimeSettings {
   cooldownMs: number;
   slowSuccessLimit: number;
   timeoutLimit: number;
+  localMaxMemoryMb: number;
   providerTimeoutsMs: Record<string, number>;
 }
 
@@ -99,6 +100,7 @@ export const FISSION_SAFE_FLAGS = [
   "inferRobloxTypes",
   "autoNameVariables",
   "omitFissionComments",
+  "fissionDebugNotes",
 ] as const;
 export type FissionSafeFlag = (typeof FISSION_SAFE_FLAGS)[number];
 export type FissionBytecodeMode = "vanilla" | "roblox";
@@ -111,6 +113,7 @@ export const FISSION_DEFAULT_OPTIONS: {
   inferRobloxTypes: true,
   autoNameVariables: true,
   omitFissionComments: false,
+  fissionDebugNotes: false,
 };
 export const LUACID_DEFAULT_OPTIONS: Record<string, unknown> = {
   transport: "auto",
@@ -133,6 +136,8 @@ export const LUACID_DEFAULT_OPTIONS: Record<string, unknown> = {
   keep_dead_functions: true,
   unicode_strings: true,
   upvalue_comments: false,
+  conditional_bindings: "off",
+  function_line_comments: false,
 };
 
 export const DECOMPILER_PROVIDER_INFO: DecompilerProviderInfo[] = [
@@ -289,6 +294,7 @@ export const DEFAULT_DECOMPILER_RUNTIME_SETTINGS: DecompilerRuntimeSettings = {
   cooldownMs: 60000,
   slowSuccessLimit: 3,
   timeoutLimit: 2,
+  localMaxMemoryMb: 4096,
   providerTimeoutsMs: DEFAULT_PROVIDER_TIMEOUTS_MS,
 };
 
@@ -354,6 +360,7 @@ function cloneRuntimeSettings(settings: DecompilerRuntimeSettings): DecompilerRu
     cooldownMs: settings.cooldownMs,
     slowSuccessLimit: settings.slowSuccessLimit,
     timeoutLimit: settings.timeoutLimit,
+    localMaxMemoryMb: settings.localMaxMemoryMb,
     providerTimeoutsMs: { ...settings.providerTimeoutsMs },
   };
 }
@@ -415,6 +422,10 @@ function normalizeNumber(
   return Math.min(max, Math.max(min, Math.round(parsed)));
 }
 
+export function normalizeLocalMaxMemoryMb(value: unknown, fallback: number): number {
+  return normalizeNumber(value, fallback, 0, 65536);
+}
+
 function normalizeRuntimeSettings(
   value: unknown,
   fallback: DecompilerRuntimeSettings,
@@ -448,6 +459,7 @@ function normalizeRuntimeSettings(
       20
     ),
     timeoutLimit: normalizeNumber(input.timeoutLimit, fallback.timeoutLimit, 1, 20),
+    localMaxMemoryMb: normalizeLocalMaxMemoryMb(input.localMaxMemoryMb, fallback.localMaxMemoryMb ?? DEFAULT_DECOMPILER_RUNTIME_SETTINGS.localMaxMemoryMb),
     providerTimeoutsMs: Object.fromEntries(
       providerIds.map((id) => {
         const fallbackTimeout =
@@ -575,6 +587,10 @@ function withFissionContract(provider: DecompilerProviderSettings): DecompilerPr
       omitFissionComments: normalizeFissionFlag(
         options.omitFissionComments,
         FISSION_DEFAULT_OPTIONS.omitFissionComments
+      ),
+      fissionDebugNotes: normalizeFissionFlag(
+        options.fissionDebugNotes,
+        FISSION_DEFAULT_OPTIONS.fissionDebugNotes
       ),
     },
   };

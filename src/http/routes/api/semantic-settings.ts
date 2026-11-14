@@ -7,6 +7,7 @@ import {
   type SemanticSettingsInput,
 } from "../../../semantic/settings.js";
 import { readJsonBody } from "../../body.js";
+import { logServerEvent } from "../../server-logs.js";
 
 export async function GET(_req: IncomingMessage, res: ServerResponse): Promise<void> {
   const settings = await loadSemanticSettings();
@@ -19,6 +20,7 @@ export async function PUT(req: IncomingMessage, res: ServerResponse): Promise<vo
     const body = await readJsonBody<SemanticSettingsInput>(req);
     const settings = await saveSemanticSettings(body);
     clearAllSemanticIndexes();
+    logServerEvent("info", "[Settings] Semantic search settings saved, indexes cleared.");
 
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(toPublicSemanticSettings(settings)));
@@ -33,6 +35,7 @@ export async function DELETE(_req: IncomingMessage, res: ServerResponse): Promis
     const { clearPersistedEmbeddings } = await import("../../../semantic/embedding-cache.js");
     await clearPersistedEmbeddings();
     clearAllSemanticIndexes();
+    logServerEvent("info", "[Settings] Semantic embedding cache cleared.");
 
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true }));
