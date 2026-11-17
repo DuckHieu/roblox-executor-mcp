@@ -381,6 +381,54 @@ test("a built-in handshake is reported as an attempted provider", async () => {
   assert.deepEqual(result.attemptedProviders, ["builtin"]);
 });
 
+test("existing decompiler settings gain an optional Tovek provider", () => {
+  const settings = normalizeDecompilerSettingsInput({
+    providerOrder: ["fission", "builtin"],
+    providers: { fission: { enabled: true } },
+  });
+  assert.deepEqual(settings.providerOrder.slice(0, 2), ["fission", "builtin"]);
+  assert.equal(settings.providerOrder.includes("tovek"), true);
+  assert.equal(settings.providers.tovek.enabled, false);
+  assert.equal(settings.providers.tovek.endpoint, "http://localhost:3000/decompile");
+  assert.equal(settings.runtime.providerTimeoutsMs.tovek, 15000);
+});
+
+test("Tovek receives base64 bytecode and supported output flags through the decompiler runner", async (t) => {
+  const http = await import("node:http");
+  const received = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push({ path: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("return 42");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const settings = normalizeDecompilerSettingsInput({
+    providerOrder: ["tovek"],
+    providers: { tovek: {
+      enabled: true,
+      endpoint: `http://127.0.0.1:${server.address().port}/decompile`,
+      options: { dontReuseVar: true, compactStyle: true, assumeStandardLibraries: false, strictNoSyntheticControl: true },
+    } },
+  });
+  const bytecodeBase64 = Buffer.from([6, 0, 1, 203, 255]).toString("base64");
+  const result = await decompileBytecode(settings, { bytecodeBase64, requestedProvider: "tovek" });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.providerId, "tovek");
+  assert.equal(result.source, "-- Decompiled with Tovek\nreturn 42");
+  assert.equal(received[0].path, "/decompile");
+  assert.equal(received[0].headers["content-type"], "text/plain");
+  assert.equal(received[0].body, bytecodeBase64);
+  assert.equal(received[0].headers["x-decompile-flags"], "DONT_REUSE_VAR,COMPACT_STYLE,STRICT_NO_SYNTHETIC_CONTROL");
+
+  settings.providers.tovek.options = {};
+  const defaults = await decompileBytecode(settings, { bytecodeBase64, requestedProvider: "tovek" });
+  assert.equal(defaults.ok, true, defaults.error);
+  assert.equal(received[1].headers["x-decompile-flags"], "");
+});
+
 test("a custom decompiler provider can send JSON and read a nested JSON response", async (t) => {
   let receivedBody = "";
   let receivedAuthorization = "";

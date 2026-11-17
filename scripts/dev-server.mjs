@@ -176,6 +176,7 @@ const MOCK_PROVIDER_TIMEOUTS_MS = {
   oracle: 15000,
   konstant: 10000,
   fission: 35000,
+  tovek: 15000,
 };
 const MOCK_DECOMPILER_RUNTIME = {
   adaptiveFallback: true,
@@ -189,7 +190,7 @@ const MOCK_DECOMPILER_RUNTIME = {
   providerTimeoutsMs: MOCK_PROVIDER_TIMEOUTS_MS,
 };
 let mockDecompilerSettings = {
-  providerOrder: ["builtin", "luaexpert", "luacid", "composite", "fission", "shiny", "oracle", "konstant"],
+  providerOrder: ["builtin", "luaexpert", "luacid", "composite", "fission", "tovek", "shiny", "oracle", "konstant"],
   providers: {
     builtin: {
       enabled: true,
@@ -247,6 +248,14 @@ let mockDecompilerSettings = {
       apiKeySet: false,
       apiKeyMasked: "",
     },
+    tovek: {
+      enabled: false,
+      endpoint: "http://localhost:3000/decompile",
+      version: null,
+      options: { dontReuseVar: false, compactStyle: false, assumeStandardLibraries: false, strictNoSyntheticControl: false },
+      apiKeySet: false,
+      apiKeyMasked: "",
+    },
     fission: {
       enabled: false,
       endpoint: MOCK_FISSION_LOCAL_ENDPOINT,
@@ -273,12 +282,14 @@ let mockDecompilerSettings = {
     { id: "oracle", label: "Oracle", local: false, requiresApiKey: true },
     { id: "konstant", label: "Konstant", local: false, requiresApiKey: false },
     { id: "fission", label: "Fission", local: true, requiresApiKey: false },
+    { id: "tovek", label: "Tovek", local: true, requiresApiKey: false },
   ],
   runtime: MOCK_DECOMPILER_RUNTIME,
 };
 let mockDecompilerInstalls = {
   shiny: false,
   fission: true,
+  tovek: false,
 };
 
 function mockExecution(clientId, minutesAgo, type, source, extra = {}) {
@@ -851,14 +862,14 @@ async function handleApi(req, res, url) {
   if (pathname === "/api/decompiler-settings/setup") {
     if (req.method === "GET") {
       const provider = url.searchParams.get("provider") || "";
-      const installed = provider === "shiny" || provider === "fission" ? mockDecompilerInstalls[provider] === true : false;
+      const installed = provider === "shiny" || provider === "fission" || provider === "tovek" ? mockDecompilerInstalls[provider] === true : false;
       const endpoint =
         url.searchParams.get("endpoint") ||
         (provider === "shiny"
           ? MOCK_SHINY_LOCAL_ENDPOINT
           : provider === "fission"
             ? MOCK_FISSION_LOCAL_ENDPOINT
-            : "");
+            : provider === "tovek" ? "http://localhost:3000/decompile" : "");
       if (!endpoint || !mockDecompilerSettings.providers[provider]) {
         json(res, 400, { error: "Unsupported decompiler provider setup." });
         return true;
@@ -871,14 +882,14 @@ async function handleApi(req, res, url) {
         serverRunning: installed,
         endpoint,
         repoPath: `/mock/decompilers/${provider}`,
-        binaryPath: installed ? `/mock/decompilers/${provider}/${provider === "shiny" ? "medal" : "Fission.Server"}` : null,
+        binaryPath: installed ? `/mock/decompilers/${provider}/${provider === "shiny" ? "medal" : provider === "tovek" ? "web-server" : "Fission.Server"}` : null,
         logPath: `/mock/decompilers/${provider}/${provider}.log`,
-        assetName: provider === "shiny" ? "medal-mock" : "fission-server-mock",
+        assetName: provider === "shiny" ? "medal-mock" : provider === "tovek" ? "Tovek-V2.7-mock.tar.gz" : "fission-server-mock",
         assetUrl: `https://example.invalid/${provider}/latest`,
         installedAt: installed ? new Date(startedAt).toISOString() : null,
         updatedAt: installed ? new Date().toISOString() : null,
-        version: installed ? (provider === "fission" ? "1.0.3-beta" : "v0.4.2") : null,
-        latestVersion: provider === "fission" ? "1.0.4-beta" : "v0.4.2",
+        version: installed ? (provider === "fission" ? "1.0.3-beta" : provider === "tovek" ? "v2.7" : "v0.4.2") : null,
+        latestVersion: provider === "fission" ? "1.0.4-beta" : provider === "tovek" ? "v2.7" : "v0.4.2",
         error: null,
       });
       return true;
@@ -896,7 +907,7 @@ async function handleApi(req, res, url) {
         ? MOCK_SHINY_LOCAL_ENDPOINT
         : provider === "fission"
           ? MOCK_FISSION_LOCAL_ENDPOINT
-          : "");
+          : provider === "tovek" ? "http://localhost:3000/decompile" : "");
     if (!endpoint || !mockDecompilerSettings.providers[provider]) {
       json(res, 400, { error: "Unsupported decompiler provider setup." });
       return true;
@@ -913,11 +924,11 @@ async function handleApi(req, res, url) {
       provider,
       endpoint,
       repoPath: `/mock/decompilers/${provider}`,
-      binaryPath: `/mock/decompilers/${provider}/${provider === "shiny" ? "medal" : "Fission.Server"}`,
+      binaryPath: `/mock/decompilers/${provider}/${provider === "shiny" ? "medal" : provider === "tovek" ? "web-server" : "Fission.Server"}`,
       runCommand:
         provider === "shiny"
           ? `medal serve --port ${new URL(endpoint).port || "3000"}`
-          : `Fission.Server --port ${new URL(endpoint).port || "8080"} --max-timeout 30`,
+          : provider === "tovek" ? "web-server" : `Fission.Server --port ${new URL(endpoint).port || "8080"} --max-timeout 30`,
       logPath: `/mock/decompilers/${provider}/${provider}.log`,
       started: true,
       output: `Mock ${provider} setup completed. No release download was run.`,

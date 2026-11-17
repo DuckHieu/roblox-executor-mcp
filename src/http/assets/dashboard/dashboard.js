@@ -130,6 +130,19 @@ const themeSettings = createThemeSettings({
 
 const SHINY_LOCAL_ENDPOINT = 'http://localhost:3000/luau/decompile';
 const SHINY_HOSTED_ENDPOINT = 'https://medal.upio.dev/decompile';
+const TOVEK_LOCAL_ENDPOINT = 'http://localhost:3000/decompile';
+const TOVEK_DEFAULT_OPTIONS = {
+    dontReuseVar: false,
+    compactStyle: false,
+    assumeStandardLibraries: false,
+    strictNoSyntheticControl: false
+};
+const TOVEK_OPTION_GROUPS = [{ title: 'Output', options: [
+    { key: 'dontReuseVar', label: 'Separate local variables', desc: 'Avoids reusing a local for different values.' },
+    { key: 'compactStyle', label: 'Compact style', desc: 'Uses Luau if-expressions where supported.' },
+    { key: 'assumeStandardLibraries', label: 'Assume standard libraries', desc: 'Prints folded library constants by name. Assumes other scripts do not replace those libraries.' },
+    { key: 'strictNoSyntheticControl', label: 'Strict control flow', desc: 'Rejects output that requires synthetic control flow.' }
+] }];
 const FISSION_LOCAL_ENDPOINT = 'http://localhost:8080/decompile';
 const FISSION_LEGACY_LOCAL_ENDPOINT = 'http://localhost:3001/luau/decompile';
 const FISSION_DEFAULT_OPTIONS = {
@@ -276,6 +289,7 @@ const DEFAULT_DECOMPILER_RUNTIME = {
         oracle: 15000,
         konstant: 10000,
         fission: 35000,
+        tovek: 15000,
         custom: 10000
     }
 };
@@ -328,6 +342,13 @@ const decompilerProviderUi = {
         description: 'Local Fission.Server HTTP API using POST /decompile.',
         setupLabel: 'Download & setup Fission',
         setupDescription: 'Downloads the latest Fission.Server release and starts the local /decompile endpoint.'
+    },
+    tovek: {
+        label: 'Tovek',
+        byline: 'Kiet1308',
+        description: 'Local Tovek Luau decompiler.',
+        setupLabel: 'Download & setup Tovek',
+        setupDescription: 'Downloads the latest Tovek server for this computer. Port 3000 must be available.'
     },
     custom: {
         label: 'Custom provider',
@@ -389,7 +410,7 @@ function endpointToMcpHostValue(endpoint) {
 
 function endpointDisplayForProvider(id, provider, endpoint) {
     if (id === 'shiny' && shinyMode(provider) === 'hosted') return endpoint || '';
-    if (id === 'fission' || id === 'shiny') return endpointToBridgeHostDisplay(endpoint);
+    if (id === 'fission' || id === 'shiny' || id === 'tovek') return endpointToBridgeHostDisplay(endpoint);
     return endpoint || '';
 }
 
@@ -2715,6 +2736,11 @@ function ensureDecompilerProvider(id) {
         if (!provider.endpoint) provider.endpoint = SHINY_HOSTED_ENDPOINT;
         setShinyMode(provider, shinyMode(provider), true);
     }
+    if (id === 'tovek') {
+        const provider = decompilerSettings.providers[id];
+        if (!provider.endpoint) provider.endpoint = TOVEK_LOCAL_ENDPOINT;
+        provider.options = { ...TOVEK_DEFAULT_OPTIONS, ...provider.options };
+    }
     if (id === 'fission') withFissionContract(decompilerSettings.providers[id]);
     return decompilerSettings.providers[id];
 }
@@ -3724,6 +3750,8 @@ function endpointProviderModalHtml(id, provider) {
     const endpoint = endpointDisplayForProvider(id, provider, storedEndpoint);
     const note = id === 'fission'
         ? 'Fission.Server accepts JSON at POST /decompile. Setup runs on the MCP computer; Roblox reaches it through the bridge host.'
+        : id === 'tovek'
+            ? 'Tovek runs on the MCP computer at port 3000. Move local Shiny to another port if needed.'
         : id === 'shiny'
             ? (mode === 'hosted'
                 ? 'Uses the hosted Medal Server endpoint backed by Shiny.'
@@ -3759,9 +3787,17 @@ function endpointProviderModalHtml(id, provider) {
     return `
         ${shinyModeHtml}
         ${fissionModeHtml}
+        ${id === 'tovek' ? `
+        <div class="decompiler-option-panel" id="decompilerModalTovekOptions">
+            <div class="decompiler-option-panel-head">
+                <span>Decompiler flags</span>
+                <button class="decompiler-option-reset" type="button" data-action="reset-all-decompiler-options">Reset all</button>
+            </div>
+            ${decompilerOptionGroupsHtml(TOVEK_OPTION_GROUPS, { ...TOVEK_DEFAULT_OPTIONS, ...provider.options }, TOVEK_DEFAULT_OPTIONS, 'decompilerModalTovek_')}
+        </div>` : ''}
         <div class="settings-field">
             <label>Endpoint</label>
-            <input type="text" id="decompilerModalEndpoint" value="${escapeHtml(endpoint)}" placeholder="${escapeHtml(endpointDisplayForProvider(id, provider, id === 'shiny' ? shinyEndpointForMode(mode) : fissionLocalEndpoint()))}">
+            <input type="text" id="decompilerModalEndpoint" value="${escapeHtml(endpoint)}" placeholder="${escapeHtml(endpointDisplayForProvider(id, provider, id === 'shiny' ? shinyEndpointForMode(mode) : id === 'tovek' ? TOVEK_LOCAL_ENDPOINT : fissionLocalEndpoint()))}">
         </div>
         <div class="decompiler-modal-note">${escapeHtml(note)}</div>
         ${decompilerSetupRegionHtml(id, provider)}
@@ -4015,6 +4051,9 @@ async function saveDecompilerProviderModal(options = {}) {
             const mode = $('decompilerProviderBody')?.querySelector('[data-action="set-shiny-mode"].settings-provider-btn--active')?.dataset.mode || shinyMode(provider);
             setShinyMode(provider, mode, true);
         }
+        if (id === 'tovek') {
+            provider.options = { ...provider.options, ...readDecompilerOptionInputs($('decompilerModalTovekOptions')) };
+        }
         if (id === 'fission') {
             const mode = $('decompilerProviderBody')?.querySelector('[data-action="set-fission-mode"].settings-provider-btn--active')?.dataset.mode === 'vanilla'
                 ? 'vanilla'
@@ -4111,7 +4150,7 @@ $('settingsAddDecompilerMenu').addEventListener('click', (e) => {
     const id = item.dataset.addProvider;
     closeDecompilerAddMenu();
     activateDecompilerProvider(id);
-    if (id === 'oracle' || id === 'luacid' || id === 'composite' || id === 'fission' || id === 'shiny' || isCustomDecompilerProviderId(id)) {
+    if (id === 'oracle' || id === 'luacid' || id === 'composite' || id === 'fission' || id === 'shiny' || id === 'tovek' || isCustomDecompilerProviderId(id)) {
         openDecompilerProviderModal(id);
         scheduleDecompilerProviderAutoSave(0);
     }

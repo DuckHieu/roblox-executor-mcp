@@ -1594,6 +1594,8 @@ body[data-has-background-media="true"] .sidebar {
 }
 .settings-add-provider-btn:active { transform: translateY(1px); }
 .settings-card--decompiler {
+    position: relative;
+    z-index: 1;
     overflow: visible;
 }
 .settings-card--decompiler > .settings-card-footer {
@@ -1674,7 +1676,6 @@ body[data-has-background-media="true"] .sidebar {
     border-radius: 10px;
     background: var(--bg);
     overflow: visible;
-    min-height: 184px;
 }
 .settings-decompiler-empty {
     padding: 32px;

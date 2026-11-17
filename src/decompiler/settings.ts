@@ -13,6 +13,7 @@ export const DECOMPILER_PROVIDER_IDS = [
   "oracle",
   "konstant",
   "fission",
+  "tovek",
   "custom",
 ] as const;
 
@@ -94,6 +95,19 @@ let decompilerSettingsCache: { settings: DecompilerSettings; expiresAt: number }
 let decompilerSettingsLoadPromise: Promise<DecompilerSettings> | null = null;
 export const SHINY_LOCAL_ENDPOINT = "http://localhost:3000/luau/decompile";
 export const SHINY_HOSTED_ENDPOINT = "https://medal.upio.dev/decompile";
+export const TOVEK_LOCAL_ENDPOINT = "http://localhost:3000/decompile";
+export const TOVEK_FLAGS = {
+  dontReuseVar: "DONT_REUSE_VAR",
+  compactStyle: "COMPACT_STYLE",
+  assumeStandardLibraries: "ASSUME_STANDARD_LIBRARIES",
+  strictNoSyntheticControl: "STRICT_NO_SYNTHETIC_CONTROL",
+} as const;
+export const TOVEK_DEFAULT_OPTIONS = {
+  dontReuseVar: false,
+  compactStyle: false,
+  assumeStandardLibraries: false,
+  strictNoSyntheticControl: false,
+};
 export const FISSION_LOCAL_ENDPOINT = "http://localhost:8080/decompile";
 export const FISSION_LEGACY_LOCAL_ENDPOINT = "http://localhost:3001/luau/decompile";
 export const FISSION_SAFE_FLAGS = [
@@ -218,6 +232,14 @@ export const DECOMPILER_PROVIDER_INFO: DecompilerProviderInfo[] = [
     bodyFormat: "fission-json",
   },
   {
+    id: "tovek",
+    label: "Tovek",
+    description: "Local Tovek Luau decompiler using POST /decompile.",
+    local: true,
+    requiresApiKey: false,
+    bodyFormat: "plain-base64",
+  },
+  {
     id: "custom",
     label: "Custom",
     description: "User-configured HTTP decompiler endpoint.",
@@ -284,6 +306,13 @@ const DEFAULT_PROVIDERS: Record<BuiltInDecompilerProviderId, DecompilerProviderS
     version: null,
     options: { ...FISSION_DEFAULT_OPTIONS },
   },
+  tovek: {
+    enabled: false,
+    endpoint: TOVEK_LOCAL_ENDPOINT,
+    apiKey: "",
+    version: null,
+    options: { ...TOVEK_DEFAULT_OPTIONS },
+  },
   custom: {
     enabled: false,
     endpoint: "",
@@ -311,6 +340,7 @@ export const DEFAULT_PROVIDER_TIMEOUTS_MS: Record<string, number> = {
   oracle: 15000,
   konstant: 10000,
   fission: 35000,
+  tovek: 15000,
   custom: 10000,
 };
 
@@ -327,7 +357,7 @@ export const DEFAULT_DECOMPILER_RUNTIME_SETTINGS: DecompilerRuntimeSettings = {
 };
 
 export const DEFAULT_DECOMPILER_SETTINGS: DecompilerSettings = {
-  providerOrder: ["builtin", "luaexpert", "luacid", "composite", "fission", "shiny", "oracle", "konstant", "custom"],
+  providerOrder: ["builtin", "luaexpert", "luacid", "composite", "fission", "tovek", "shiny", "oracle", "konstant", "custom"],
   providers: DEFAULT_PROVIDERS,
   runtime: DEFAULT_DECOMPILER_RUNTIME_SETTINGS,
 };

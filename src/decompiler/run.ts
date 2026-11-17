@@ -3,6 +3,7 @@ import {
   DEFAULT_PROVIDER_TIMEOUTS_MS,
   FISSION_DEFAULT_OPTIONS,
   FISSION_SAFE_FLAGS,
+  TOVEK_FLAGS,
   isCustomDecompilerProviderId,
   isDecompilerProviderId,
   type DecompilerProviderId,
@@ -74,6 +75,7 @@ function providerDisplayName(id: DecompilerProviderId, provider: DecompilerProvi
   if (id === "oracle") return "Oracle";
   if (id === "konstant") return "Konstant";
   if (id === "fission") return "Fission";
+  if (id === "tovek") return "Tovek";
   if (isCustomDecompilerProviderId(id)) {
     const name = provider.options.name;
     return typeof name === "string" && name.trim()
@@ -284,13 +286,14 @@ async function runLuaExpert(
 async function runPlainBase64(
   provider: DecompilerProviderSettings,
   bytecodeBase64: string,
-  timeoutMs: number
+  timeoutMs: number,
+  headers: Record<string, string> = {}
 ): Promise<ProviderRunResult> {
   return fetchText(
     resolveProviderEndpoint(provider.endpoint),
     {
       method: "POST",
-      headers: { "Content-Type": "text/plain" },
+      headers: { "Content-Type": "text/plain", ...headers },
       body: bytecodeBase64,
     },
     timeoutMs
@@ -927,6 +930,14 @@ async function runProvider(options: {
   }
   if (options.id === "shiny") {
     return runPlainBase64(options.provider, options.bytecodeBase64, options.timeoutMs);
+  }
+  if (options.id === "tovek") {
+    const flags = Object.entries(TOVEK_FLAGS)
+      .filter(([key]) => options.provider.options[key] === true)
+      .map(([, flag]) => flag);
+    return runPlainBase64(options.provider, options.bytecodeBase64, options.timeoutMs, {
+      "x-decompile-flags": flags.join(","),
+    });
   }
   if (options.id === "fission") {
     return runFission(options.provider, options.bytecodeBase64, options.timeoutMs);

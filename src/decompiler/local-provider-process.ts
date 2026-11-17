@@ -4,7 +4,7 @@ import path from "node:path";
 import { trackLocalDecompilerProcess } from "./local-process-lifetime.js";
 import type { DecompilerProviderId } from "./settings.js";
 
-type LocalProviderId = Extract<DecompilerProviderId, "shiny" | "fission">;
+type LocalProviderId = Extract<DecompilerProviderId, "shiny" | "fission" | "tovek">;
 
 export interface LocalProviderLaunch {
   provider: LocalProviderId;

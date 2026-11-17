@@ -13,7 +13,10 @@ import { appendExternalServerEvent } from "../http/server-logs.js";
 
 function providerLabel(tracked: TrackedProcess): string {
   const name = path.basename(tracked.commandToken).toLowerCase();
-  const provider = name.includes("fission") ? "Fission" : name.includes("medal") || name.includes("shiny") ? "Shiny" : name;
+  const provider = name.includes("fission") ? "Fission"
+    : name.includes("medal") || name.includes("shiny") ? "Shiny"
+    : name === "web-server" || name === "web-server.exe" ? "Tovek"
+    : name;
   return `${provider} (pid ${tracked.pid})`;
 }
 

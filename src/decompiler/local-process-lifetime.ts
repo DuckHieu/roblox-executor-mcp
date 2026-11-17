@@ -13,7 +13,7 @@ import {
 import { withLifetimeLock, type LifetimePaths } from "./local-process-lock.js";
 import { DECOMPILER_CONFIG_DIR, type DecompilerProviderId } from "./settings.js";
 
-type LocalProviderId = Extract<DecompilerProviderId, "shiny" | "fission">;
+type LocalProviderId = Extract<DecompilerProviderId, "shiny" | "fission" | "tovek">;
 
 export interface TrackedProcess extends ProcessSnapshot {
   pid: number;
@@ -197,7 +197,7 @@ export function releaseProcessLease(
 
 export function stopManagedLocalProvider(
   binaryPath: string,
-  port: number,
+  port: number | null,
   paths: LifetimePaths = LOCAL_PROCESS_LIFETIME_PATHS,
   operations: ProcessOperations = DEFAULT_PROCESS_OPERATIONS,
   terminationPolicy: TerminationPolicy = DEFAULT_TERMINATION_POLICY
@@ -205,7 +205,7 @@ export function stopManagedLocalProvider(
   return withLifetimeLock(paths, () => {
     const providers = readTrackedProcesses(paths.providers, operations).filter((tracked) =>
       path.resolve(tracked.commandToken) === path.resolve(binaryPath) &&
-      Number(tracked.commandLine.match(/(?:^|\s)--port(?:=|\s+)(\d+)(?=\s|$)/)?.[1]) === port
+      (port === null || Number(tracked.commandLine.match(/(?:^|\s)--port(?:=|\s+)(\d+)(?=\s|$)/)?.[1]) === port)
     );
     if (providers.length === 0) return false;
     for (const provider of providers) {
