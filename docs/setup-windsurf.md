@@ -16,8 +16,8 @@ Add or merge the following:
 {
   "mcpServers": {
     "roblox-executor-mcp": {
-      "command": "node",
-      "args": ["/path/to/roblox-executor-mcp/dist/index.js"]
+      "command": "/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter",
+      "args": []
     }
   }
 }
@@ -34,5 +34,5 @@ Restart Windsurf or reload the window for the MCP server to connect.
 Open Cascade (Windsurf's AI panel) and check that the MCP tools are available. If the server isn't connecting:
 
 - Make sure you ran `pnpm install && pnpm run build` first
-- Check that the path to `dist/index.js` is correct
+- Check that the path to `dist/roblox-mcp-adapter` is correct
 - Ensure Node.js ≥ 18 is installed

@@ -16,8 +16,8 @@ Add or merge the following into your config:
 {
   "mcpServers": {
     "roblox-mcp": {
-      "command": "node",
-      "args": ["/path/to/MCPServer/dist/index.js", "--server-name", "roblox-mcp"]
+      "command": "/path/to/MCPServer/dist/roblox-mcp-adapter",
+      "args": ["--server-name", "roblox-mcp"]
     }
   }
 }
@@ -30,8 +30,8 @@ Replace `/path/to/MCPServer` with the actual path where you cloned the repo.
 {
   "mcpServers": {
     "roblox-mcp": {
-      "command": "node",
-      "args": ["C:\\Users\\YourName\\MCPServer\\dist\\index.js", "--server-name", "roblox-mcp"]
+      "command": "C:\\Users\\YourName\\MCPServer\\dist\\roblox-mcp-adapter.exe",
+      "args": ["--server-name", "roblox-mcp"]
     }
   }
 }

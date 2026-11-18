@@ -10,6 +10,59 @@ export function createSystemSettings({ $, dashboardApiFetch, showToast }) {
         return { refresh: async () => {} };
     }
 
+    const nativeCard = $('settingsNativeAdapterCard');
+    const nativeButton = $('settingsNativeAdapterBtn');
+    const nativeStatus = $('settingsNativeAdapterStatus');
+    let migratingNative = false;
+    let rustMissing = false;
+
+    function renderNativeMigration(migration) {
+        if (!nativeCard || !nativeButton || !nativeStatus || migratingNative) return;
+        rustMissing = migration?.toolchain?.installed === false;
+        nativeCard.hidden = migration?.available !== true && migration?.running !== true && !rustMissing;
+        nativeButton.textContent = rustMissing ? 'Install Rust/Cargo' : 'Use Rust adapter';
+        nativeButton.hidden = false;
+        nativeButton.disabled = migration?.running === true;
+        nativeStatus.textContent = rustMissing
+            ? 'Rust/Cargo is not installed. Install it using the official rustup installer, then migrate your harnesses.'
+            : migration?.running
+            ? 'Building and migrating the native adapter…'
+            : `Node adapter detected in ${(migration?.targets || []).map(target => target.name).join(', ')}.`;
+    }
+
+    nativeButton?.addEventListener('click', async () => {
+        const installingRust = rustMissing;
+        migratingNative = true;
+        nativeButton.disabled = true;
+        nativeStatus.dataset.state = 'running';
+        nativeStatus.textContent = installingRust ? 'Installing Rust/Cargo… This may take several minutes.' : 'Building and migrating the native adapter…';
+        try {
+            const response = await dashboardApiFetch('/api/setup-settings', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: installingRust ? 'install-rust-toolchain' : 'migrate-native-adapter' }),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Native adapter migration failed.');
+            if (installingRust) {
+                migratingNative = false;
+                renderNativeMigration(data.adapterMigration);
+                showToast('Rust/Cargo installed. You can now use the Rust adapter.', 'success');
+                return;
+            }
+            nativeStatus.dataset.state = 'complete';
+            nativeStatus.textContent = 'Rust adapter configured. Restart the affected harnesses. Previous configurations were backed up.';
+            nativeButton.hidden = true;
+            showToast('Rust adapter configured. Restart your harnesses.', 'success');
+        } catch (error) {
+            nativeStatus.dataset.state = 'failed';
+            nativeStatus.textContent = error instanceof Error ? error.message : 'Native adapter migration failed.';
+            showToast(nativeStatus.textContent, 'error', 6000);
+        } finally {
+            migratingNative = false;
+            nativeButton.disabled = false;
+        }
+    });
+
     let startupTimer = null;
     let desiredStartup = null;
     let reconnectStartedAt = 0;
@@ -31,6 +84,7 @@ export function createSystemSettings({ $, dashboardApiFetch, showToast }) {
     }
 
     function render(data) {
+        renderNativeMigration(data?.adapterMigration);
         const startup = data?.startup || {};
         const operation = data?.startupOperation || {};
         const operationRunning = operation.state === 'running';

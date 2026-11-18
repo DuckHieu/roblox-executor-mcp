@@ -6,8 +6,8 @@ Open Codex and go to **Settings** > **MCP**, then add a new server:
 
 - **Name:** `roblox-executor-mcp`
 - **Type:** `STDIO`
-- **Command:** `node`
-- **Args:** `/path/to/roblox-executor-mcp/dist/index.js`
+- **Command:** `/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter`
+- **Args:** `--server-name roblox-mcp`
 
 Replace `/path/to/roblox-executor-mcp` with the actual path where you cloned the repo.
 
@@ -21,8 +21,8 @@ Add the following to your `config.toml`:
 
 ```toml
 [mcp_servers.roblox-executor-mcp]
-command = "node"
-args = ["/path/to/roblox-executor-mcp/dist/index.js"]
+command = "/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter"
+args = []
 ```
 
 Replace `/path/to/roblox-executor-mcp` with the actual path where you cloned the repo.
@@ -36,5 +36,5 @@ Restart your Codex session for the new server to connect.
 After setup, the MCP tools should appear in your Codex session. If they don't:
 
 - Make sure you ran `pnpm install && pnpm run build` first
-- Check that the path to `dist/index.js` is correct
+- Check that the path to `dist/roblox-mcp-adapter` is correct
 - Ensure Node.js ≥ 18 is installed

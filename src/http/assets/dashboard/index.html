@@ -497,6 +497,18 @@
 
                 <div class="settings-header settings-header--section"><h2 class="settings-title">Installation</h2></div>
                 <section class="settings-section settings-section--spaced" aria-label="Installation settings">
+                <div class="settings-card" id="settingsNativeAdapterCard" hidden>
+                    <div class="settings-card-body settings-update-row">
+                        <div class="settings-update-copy">
+                            <div class="settings-card-title">Native stdio adapter</div>
+                            <div class="settings-card-desc">Switch existing harness configurations to the Rust adapter. Restart the affected harnesses afterward.</div>
+                        </div>
+                        <button class="settings-test-btn settings-control-button" id="settingsNativeAdapterBtn" type="button">Use Rust adapter</button>
+                    </div>
+                    <div class="settings-card-footer settings-card-footer--status">
+                        <span class="settings-update-status settings-card-footer-status" id="settingsNativeAdapterStatus" data-state="idle" role="status" aria-live="polite"></span>
+                    </div>
+                </div>
                 <div class="settings-card settings-update-card">
                     <div class="settings-card-body settings-update-row">
                         <div class="settings-update-copy">

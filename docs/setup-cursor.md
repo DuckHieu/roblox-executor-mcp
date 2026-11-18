@@ -14,7 +14,7 @@ Click the button below to auto-install (you'll need to update the path afterward
 4. Fill in:
    - **Name:** `roblox-executor-mcp`
    - **Type:** `command`
-   - **Command:** `node /path/to/roblox-executor-mcp/dist/index.js`
+   - **Command:** `/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter`
 
 Replace `/path/to/roblox-executor-mcp` with the actual path where you cloned the repo.
 
@@ -26,8 +26,8 @@ Add this to your Cursor MCP config file (`.cursor/mcp.json` in your project or g
 {
   "mcpServers": {
     "roblox-executor-mcp": {
-      "command": "node",
-      "args": ["/path/to/roblox-executor-mcp/dist/index.js"]
+      "command": "/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter",
+      "args": []
     }
   }
 }
@@ -38,5 +38,5 @@ Add this to your Cursor MCP config file (`.cursor/mcp.json` in your project or g
 After setup, you should see `roblox-executor-mcp` listed in your MCP servers with a green status indicator. If it shows red, check that:
 
 - You ran `pnpm install && pnpm run build` first
-- The path to `dist/index.js` is correct
+- The path to `dist/roblox-mcp-adapter` is correct
 - Node.js ≥ 18 is installed

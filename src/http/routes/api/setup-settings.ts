@@ -15,7 +15,8 @@ import {
   readStartupStatus,
   writeStartupStatus,
 } from "../../../shared/startup-status.mjs";
-import { processIsRunning } from "../../../shared/update-status.mjs";
+import { processIsRunning, acquireUpdateLock, releaseUpdateLock } from "../../../shared/update-status.mjs";
+import { getAdapterMigrationStatus, migrateNativeAdapter, installServerRustToolchain, serverRustToolchainStatus } from "../../../shared/native-adapter-migration.mjs";
 import { readJsonBody } from "../../body.js";
 import { logServerEvent } from "../../server-logs.js";
 
@@ -54,6 +55,20 @@ async function skillTargets(force = false) {
   return targets;
 }
 
+let nativeMigrationRunning = false;
+let nativeStatusCache: { expiresAt: number; status: Awaited<ReturnType<typeof getAdapterMigrationStatus>> & { toolchain: Awaited<ReturnType<typeof serverRustToolchainStatus>> } } | null = null;
+
+async function nativeAdapterStatus() {
+  if (nativeStatusCache && nativeStatusCache.expiresAt > Date.now()) return { ...nativeStatusCache.status, running: nativeMigrationRunning };
+  try {
+    const status = { ...await getAdapterMigrationStatus({ serverRoot: SERVER_ROOT }), toolchain: await serverRustToolchainStatus(SERVER_ROOT) };
+    nativeStatusCache = { expiresAt: Date.now() + 5000, status };
+    return { ...status, running: nativeMigrationRunning };
+  } catch (error) {
+    return { available: false, targets: [], running: nativeMigrationRunning, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 async function currentPayload() {
   let targets: Awaited<ReturnType<typeof detectSkillTargets>> = [];
   let skillError: string | null = null;
@@ -63,6 +78,7 @@ async function currentPayload() {
     skillError = error instanceof Error ? error.message : String(error);
   }
   return {
+    adapterMigration: await nativeAdapterStatus(),
     startup: getBackgroundServiceStatus(),
     startupOperation: await readStartupStatus(),
     skill: {
@@ -89,6 +105,35 @@ export async function POST(
     body = await readJsonBody(req);
   } catch {
     json(res, 400, { error: "Invalid JSON body." });
+    return;
+  }
+
+  if (body.action === "migrate-native-adapter" || body.action === "install-rust-toolchain") {
+    if (nativeMigrationRunning) {
+      json(res, 409, { error: "A native adapter operation is already running." });
+      return;
+    }
+    nativeMigrationRunning = true;
+    const migrationId = `native-adapter-${process.pid}-${Date.now()}`;
+    try {
+      await acquireUpdateLock(migrationId, { commandToken: process.argv[1] });
+      if (body.action === "install-rust-toolchain") {
+        const result = await installServerRustToolchain(SERVER_ROOT);
+        nativeStatusCache = null;
+        json(res, 200, { ...result, adapterMigration: { ...await nativeAdapterStatus(), running: false } });
+        return;
+      }
+      const result = await migrateNativeAdapter({ serverRoot: SERVER_ROOT });
+      nativeStatusCache = null;
+      logServerEvent("info", `[Settings] Migrated ${result.migrated.length} harness configurations to the native adapter.`);
+      json(res, 200, { ...result, adapterMigration: { ...await nativeAdapterStatus(), running: false } });
+    } catch (error) {
+      nativeStatusCache = null;
+      json(res, 500, { error: error instanceof Error ? error.message : "Native adapter migration failed." });
+    } finally {
+      await releaseUpdateLock(migrationId);
+      nativeMigrationRunning = false;
+    }
     return;
   }
 

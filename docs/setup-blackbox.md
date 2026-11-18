@@ -10,7 +10,7 @@ Run the installer, reveal all harnesses if BLACKBOX AI was not detected automati
 npm run install:harnesses:cli -- --show-all-harnesses
 ```
 
-The installer prints a recipe containing the absolute path to this checkout's built `dist/index.js`.
+The installer prints a recipe containing the absolute path to this checkout's built `dist/roblox-mcp-adapter`.
 
 ## Add the server in BLACKBOX AI
 
@@ -19,8 +19,8 @@ The installer prints a recipe containing the absolute path to this checkout's bu
 3. Add a custom `stdio` server.
 4. Paste the recipe printed by the installer. If the UI asks for separate fields, use:
    - Name: `roblox-mcp`
-   - Command: `node`
-   - Arguments: the three values from the printed `args` array, in order
+   - Command: the absolute native adapter path from the printed `command` field
+   - Arguments: the two values from the printed `args` array, in order
 5. Reload the VS Code window, then confirm `roblox-mcp` appears in the installed MCP server list.
 
 The recipe has this shape; use the absolute path printed on your machine:
@@ -29,12 +29,8 @@ The recipe has this shape; use the absolute path printed on your machine:
 {
   "mcpServers": {
     "roblox-mcp": {
-      "command": "node",
-      "args": [
-        "/absolute/path/to/roblox-executor-mcp/dist/index.js",
-        "--server-name",
-        "roblox-mcp"
-      ]
+      "command": "/absolute/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter",
+      "args": ["--server-name", "roblox-mcp"]
     }
   }
 }

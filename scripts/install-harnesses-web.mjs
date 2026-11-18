@@ -215,6 +215,7 @@ async function runInstallJob(request) {
   if (request.connectorTargetIds.length > 0) {
     installerArgs.push("--autoexec-targets", request.connectorTargetIds.join(","));
   }
+  if (request.installRust) installerArgs.push("--install-rust");
   if (dryRun) installerArgs.push("--dry-run");
 
   appendInstallDetails(`$ ${[process.execPath, ...installerArgs].map((arg) => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`);
@@ -394,6 +395,7 @@ function validateInstallRequest(body, harnesses, connector) {
     harnessIds: skipHarnessSetup ? [] : harnessIds,
     connectorTargetIds,
     installSkill: body.installSkill !== false,
+    installRust: body.installRust === true,
     restartMode,
     runningHarnessIds,
     manualRestartHarnessIds,

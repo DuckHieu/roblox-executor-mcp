@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveTypeScriptCompiler } from "./package-command.mjs";
+import { resolveTypeScriptCompiler, resolveCargoCommand } from "./package-command.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const defaultDist = path.join(root, "dist");
@@ -22,6 +22,18 @@ try {
   console.error("TypeScript is missing. Run npm install --include=dev --ignore-scripts, then retry the build.");
   process.exit(1);
 }
+let cargo;
+try {
+  cargo = resolveCargoCommand();
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+const native = spawnSync(cargo.command, ["build", "--release", "--locked", "--manifest-path", path.join(root, "adapter", "Cargo.toml")],
+  { cwd: root, env: cargo.env, stdio: "inherit" });
+if (native.error) console.error(`Rust toolchain required: ${native.error.message}`);
+if (native.status !== 0) process.exit(native.status || 1);
+
 fs.rmSync(outputDir, { recursive: true, force: true });
 const compile = spawnSync(
   process.execPath,
@@ -29,6 +41,10 @@ const compile = spawnSync(
   { cwd: root, env: process.env, stdio: "inherit" }
 );
 if (compile.status !== 0) process.exit(compile.status || 1);
+
+const adapterBinary = process.platform === "win32" ? "roblox-mcp-adapter.exe" : "roblox-mcp-adapter";
+fs.copyFileSync(path.join(root, "adapter", "target", "release", adapterBinary), path.join(outputDir, adapterBinary));
+fs.chmodSync(path.join(outputDir, adapterBinary), 0o755);
 
 for (const extension of [".js", ".d.ts"]) {
   const indexEntry = path.join(outputDir, `index${extension}`);

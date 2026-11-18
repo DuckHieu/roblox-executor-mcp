@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { installBuildDependencies, resolveTypeScriptCompiler } from "../scripts/package-command.mjs";
+import { installBuildDependencies, resolveTypeScriptCompiler, resolveCargoCommand } from "../scripts/package-command.mjs";
 import { runUpdateCommand } from "../scripts/update-runner.mjs";
 
 test("an incomplete successful dependency install is repaired before building", async (t) => {
@@ -64,4 +64,24 @@ test("missing compiler leaves the existing build intact and dry runs do not inst
   const calls = [];
   await installBuildDependencies("bun", { cwd: root, dryRun: true }, async command => calls.push(command));
   assert.deepEqual(calls, ["bun"]);
+});
+
+test("Cargo is resolved outside the service PATH, including custom CARGO_HOME", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-cargo-path-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const executable = process.platform === "win32" ? "cargo.exe" : "cargo";
+  const standardBin = path.join(home, ".cargo", "bin");
+  const customHome = path.join(home, "custom-rust");
+  for (const directory of [standardBin, path.join(customHome, "bin")]) {
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, executable), "cargo fixture", { mode: 0o755 });
+  }
+  const standard = resolveCargoCommand({ env: { PATH: "" }, homeDir: home });
+  assert.equal(standard.command, path.join(standardBin, executable));
+  assert.ok(standard.env.PATH.includes(standardBin));
+  const custom = resolveCargoCommand({ env: { PATH: "", CARGO_HOME: customHome }, homeDir: home });
+  assert.equal(custom.command, path.join(customHome, "bin", executable));
+  const inherited = resolveCargoCommand({ env: { PATH: standardBin, CARGO_HOME: customHome }, homeDir: home });
+  assert.equal(inherited.command, standard.command);
+  assert.throws(() => resolveCargoCommand({ env: { PATH: "" }, homeDir: path.join(home, "missing") }), /Install Rust with rustup/);
 });

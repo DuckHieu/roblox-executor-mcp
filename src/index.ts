@@ -2,100 +2,27 @@
 
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  StreamableHTTPClientTransport,
-  StreamableHTTPError,
-} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-
+import { fileURLToPath } from "node:url";
 import { BASE_URL, SERVER_NAME, SERVER_ROOT, WS_PORT } from "./config.js";
-import {
-  readUpdateLock,
-  updateWorkerIsRunning,
-} from "./shared/update-status.mjs";
+import { readUpdateLock, updateWorkerIsRunning } from "./shared/update-status.mjs";
 import { resolveActiveReleaseRoot } from "./shared/release-pointer.mjs";
 
 const LOCAL_CORE_BASE_URL = `http://127.0.0.1:${WS_PORT}`;
 let activeCoreBaseUrl =
+  process.env.ROBLOX_MCP_ADAPTER_ACTIVE_URL ||
   BASE_URL ||
   process.env.ROBLOX_MCP_CORE_URL ||
   LOCAL_CORE_BASE_URL;
-let establishedRemoteCore = false;
+const establishedRemoteCore = process.env.ROBLOX_MCP_ADAPTER_ESTABLISHED === "1";
 const CORE_START_TIMEOUT_MS = 10_000;
 const CORE_POLL_INTERVAL_MS = 100;
 const CORE_HEALTH_TIMEOUT_MS = 2_000;
-const CORE_MONITOR_INTERVAL_MS = Math.max(
-  250,
-  Number.parseInt(process.env.ROBLOX_MCP_CORE_MONITOR_INTERVAL_MS || "", 10) ||
-    2_000
-);
 const UPDATE_CUTOVER_TIMEOUT_MS =
   Number.parseInt(process.env.ROBLOX_MCP_UPDATE_CUTOVER_TIMEOUT_MS || "", 10) ||
   90_000;
-const INTERNAL_INITIALIZE_ID = "__roblox_mcp_adapter_initialize__";
-
-const stdio = new StdioServerTransport();
-let upstream: StreamableHTTPClientTransport;
-let reconnectPromise: Promise<void> | null = null;
-let initializeMessage: JSONRPCMessage | null = null;
-let initializedMessage: JSONRPCMessage | null = null;
-let internalInitializeResolve: (() => void) | null = null;
-let internalInitializeReject: ((error: Error) => void) | null = null;
-let connectedCoreInstanceId: string | null = null;
-let coreMonitor: NodeJS.Timeout | null = null;
-let coreMonitorRunning = false;
 
 function log(message: string): void {
   process.stderr.write(`[Adapter] ${message}\n`);
-}
-
-function messageMethod(message: JSONRPCMessage): string | undefined {
-  return "method" in message && typeof message.method === "string"
-    ? message.method
-    : undefined;
-}
-
-function messageId(message: JSONRPCMessage): string | number | undefined {
-  return "id" in message ? message.id : undefined;
-}
-
-function createUpstream(): StreamableHTTPClientTransport {
-  const transport = new StreamableHTTPClientTransport(
-    new URL("/mcp", activeCoreBaseUrl),
-    {
-    requestInit: {
-      headers: {
-        "X-Roblox-MCP-Server-Name": SERVER_NAME,
-      },
-    },
-    }
-  );
-
-  transport.onmessage = (message) => {
-    if (messageId(message) === INTERNAL_INITIALIZE_ID && internalInitializeResolve) {
-      const resolve = internalInitializeResolve;
-      internalInitializeResolve = null;
-      internalInitializeReject = null;
-      resolve();
-      return;
-    }
-    void stdio.send(message).catch((error) => {
-      log(`Could not write an MCP response: ${error instanceof Error ? error.message : error}`);
-    });
-  };
-  transport.onerror = (error) => {
-    if (internalInitializeReject) {
-      const reject = internalInitializeReject;
-      internalInitializeResolve = null;
-      internalInitializeReject = null;
-      reject(error);
-      return;
-    }
-    log(`Core transport error: ${error.message}`);
-  };
-
-  return transport;
 }
 
 interface CoreInfo {
@@ -189,173 +116,41 @@ async function ensureCore(): Promise<void> {
   );
 }
 
-async function startUpstream(): Promise<StreamableHTTPClientTransport> {
-  await ensureCore();
-  const transport = createUpstream();
-  await transport.start();
-  if (BASE_URL && activeCoreBaseUrl === BASE_URL) {
-    establishedRemoteCore = true;
-  }
-  return transport;
-}
-
-async function replaySession(transport: StreamableHTTPClientTransport): Promise<void> {
-  if (!initializeMessage || !initializedMessage) return;
-
-  const replayInitialize = {
-    ...initializeMessage,
-    id: INTERNAL_INITIALIZE_ID,
-  } as JSONRPCMessage;
-
-  await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      internalInitializeResolve = null;
-      internalInitializeReject = null;
-      reject(new Error("Timed out reinitializing the background MCP session."));
-    }, 5_000);
-
-    internalInitializeResolve = () => {
-      clearTimeout(timeout);
-      resolve();
-    };
-    internalInitializeReject = (error) => {
-      clearTimeout(timeout);
-      reject(error);
-    };
-    void transport.send(replayInitialize).catch(internalInitializeReject);
-  });
-
-  await transport.send(initializedMessage);
-}
-
-async function reconnect(failedTransport: StreamableHTTPClientTransport): Promise<void> {
-  if (failedTransport !== upstream) return;
-  if (reconnectPromise) return reconnectPromise;
-
-  reconnectPromise = (async () => {
-    await failedTransport.terminateSession().catch(() => {});
-    await failedTransport.close().catch(() => {});
-    const replacement = await startUpstream();
-    await replaySession(replacement);
-    upstream = replacement;
-    const info = await readCoreInfo();
-    connectedCoreInstanceId =
-      typeof info?.instanceId === "string" ? info.instanceId : null;
-    log("Reconnected to the background MCP core.");
-  })().finally(() => {
-    reconnectPromise = null;
-  });
-
-  return reconnectPromise;
-}
-
-async function monitorCoreInstance(): Promise<void> {
-  if (coreMonitorRunning || reconnectPromise || !upstream) return;
-  coreMonitorRunning = true;
-  try {
-    const info = await readCoreInfo();
-    if (
-      info?.architecture !== "background-core" ||
-      typeof info.instanceId !== "string" ||
-      !connectedCoreInstanceId ||
-      info.instanceId === connectedCoreInstanceId
-    ) return;
-
-    log("Background core instance changed; reconnecting the MCP session.");
-    await reconnect(upstream);
-  } catch (error) {
-    log(
-      `Could not monitor the background core: ${
-        error instanceof Error ? error.message : error
-      }`
-    );
-  } finally {
-    coreMonitorRunning = false;
-  }
-}
-
-async function forwardToCore(message: JSONRPCMessage): Promise<void> {
-  const method = messageMethod(message);
-  if (method === "initialize") initializeMessage = message;
-  if (method === "notifications/initialized") initializedMessage = message;
-
-  const current = upstream;
-  try {
-    await current.send(message);
-  } catch (error) {
-    await reconnect(current).catch((reconnectError) => {
-      log(
-        `Could not reconnect to the background core: ${
-          reconnectError instanceof Error ? reconnectError.message : reconnectError
-        }`
-      );
-    });
-    if (
-      error instanceof StreamableHTTPError &&
-      error.code === 404
-    ) {
-      await upstream.send(message);
-      return;
-    }
-    const id = messageId(message);
-    if (id !== undefined) {
-      await stdio.send({
-        jsonrpc: "2.0",
-        id,
-        error: {
-          code: -32001,
-          message:
-            "The core connection changed while this request was in flight. " +
-            "Its outcome is unknown, so the adapter did not retry it automatically.",
-          data: {
-            cause: error instanceof Error ? error.message : String(error),
-          },
-        },
-      });
-    } else {
-      log("A notification was dropped while the core connection was changing.");
-    }
-  }
-}
-
-async function shutdown(): Promise<void> {
-  if (coreMonitor) clearInterval(coreMonitor);
-  await upstream?.terminateSession().catch(() => {});
-  await Promise.allSettled([stdio.close(), upstream?.close()]);
-}
-
 async function main(): Promise<void> {
-  upstream = await startUpstream();
-  const info = await readCoreInfo();
-  connectedCoreInstanceId =
-    typeof info?.instanceId === "string" ? info.instanceId : null;
-  stdio.onmessage = (message) => {
-    void forwardToCore(message).catch((error) => {
-      log(`Could not forward MCP traffic: ${error instanceof Error ? error.message : error}`);
-      process.exitCode = 1;
-    });
-  };
-  stdio.onerror = (error) => {
-    log(`Stdio transport error: ${error.message}`);
-  };
-  await stdio.start();
-  coreMonitor = setInterval(() => {
-    void monitorCoreInstance();
-  }, CORE_MONITOR_INTERVAL_MS);
-  coreMonitor.unref();
-  log(`Connected ${SERVER_NAME} to the background MCP core.`);
-}
-
-process.stdin.on("end", () => {
-  void shutdown();
-});
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    void shutdown().finally(() => process.exit(0));
+  await ensureCore();
+  if (process.env.ROBLOX_MCP_ADAPTER_ENSURE === "1") {
+    process.stdout.write(JSON.stringify({ url: activeCoreBaseUrl, info: await readCoreInfo() }));
+    return;
+  }
+  const binary = path.join(path.dirname(fileURLToPath(import.meta.url)),
+    process.platform === "win32" ? "roblox-mcp-adapter.exe" : "roblox-mcp-adapter");
+  const child = spawn(binary, [], {
+    stdio: ["pipe", "inherit", "inherit"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      ROBLOX_MCP_ADAPTER_ACTIVE_URL: activeCoreBaseUrl,
+      ROBLOX_MCP_ADAPTER_ESTABLISHED: BASE_URL === activeCoreBaseUrl ? "1" : "0",
+      ROBLOX_MCP_ADAPTER_NODE: process.execPath,
+      ROBLOX_MCP_ADAPTER_ENTRY: fileURLToPath(import.meta.url),
+      ROBLOX_MCP_SERVER_NAME: SERVER_NAME,
+      ROBLOX_MCP_ADAPTER_ARGS: JSON.stringify(process.argv.slice(2)),
+    },
   });
+  process.stdin.pipe(child.stdin);
+  child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") log(error.message);
+  });
+  child.once("error", (error) => { log(error.message); process.exit(1); });
+  child.once("exit", (code, signal) => {
+    process.exit(code ?? (signal ? 1 : 0));
+  });
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => child.kill(signal));
+  }
 }
 
 main().catch((error) => {
   log(error instanceof Error ? error.message : String(error));
-  process.exit(1);
+  process.exitCode = 1;
 });

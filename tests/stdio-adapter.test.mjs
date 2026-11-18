@@ -83,9 +83,10 @@ function createMessageReader(stream) {
 }
 
 function launchAdapter(environment, serverName, extraArgs = []) {
+  const native = process.env.ROBLOX_MCP_TEST_NATIVE === "1";
   const adapter = spawn(
-    process.execPath,
-    [adapterEntry, "--server-name", serverName, ...extraArgs],
+    native ? path.join(repoRoot, "dist", process.platform === "win32" ? "roblox-mcp-adapter.exe" : "roblox-mcp-adapter") : process.execPath,
+    [...(native ? [] : [adapterEntry]), "--server-name", serverName, ...extraArgs],
     {
       cwd: repoRoot,
       env: environment,
@@ -466,9 +467,15 @@ test("adapter waits for an active update lock instead of racing to start the cor
   const connection = launchAdapter(environment, "cutover-adapter");
   let core;
   t.after(async () => {
+    const stopped = [connection.adapter, core].filter(Boolean).map((child) =>
+      child.exitCode !== null || child.signalCode !== null
+        ? Promise.resolve()
+        : new Promise((resolve) => child.once("close", resolve))
+    );
     connection.adapter.kill("SIGTERM");
     lockHolder.stdin.end();
     core?.kill("SIGTERM");
+    await Promise.all(stopped);
     await fs.rm(home, { recursive: true, force: true });
   });
 
@@ -621,4 +628,125 @@ test("core expires an MCP session after an adapter is killed abruptly", async (t
   connection.adapter.kill("SIGKILL");
   const expired = await waitForCore(coreUrl, (data) => data.mcpSessionCount === 0);
   assert.equal(expired.mcpSessionCount, 0);
+});
+
+test("native adapter forwards SSE messages and exits on SIGTERM with stdin open", async (t) => {
+  let sessionDeleted = false;
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    if (request.url === "/api/server-info") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ architecture: "background-core", instanceId: "sse-probe" }));
+      return;
+    }
+    if (request.method === "DELETE") {
+      sessionDeleted = true;
+      response.writeHead(200).end();
+      return;
+    }
+    if (request.method === "GET") {
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(`event: message\r\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { data: "prêt" } })}\r\n\r\n`);
+      return;
+    }
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      const message = JSON.parse(body);
+      requests.push({ message, headers: request.headers });
+      if (message.method === "initialize") {
+        response.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": "sse-session" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+          protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "sse-probe", version: "1" },
+        } }));
+      } else if (message.method === "probe/sse") {
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        const event = Buffer.from(`: keepalive\r\nevent: message\r\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { text: "réponse" } })}\r\n\r\n`);
+        const split = event.indexOf(Buffer.from("é")) + 1;
+        response.write(event.subarray(0, split));
+        setTimeout(() => response.end(event.subarray(split)), 10);
+      } else {
+        response.writeHead(202).end();
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const connection = launchAdapter({ ...process.env, ROBLOX_MCP_CORE_URL: `http://127.0.0.1:${server.address().port}` }, "sse-adapter");
+  t.after(() => {
+    connection.adapter.kill("SIGKILL");
+    server.closeAllConnections();
+    server.close();
+  });
+  await initializeAdapter(connection);
+  const notification = await connection.nextMessage();
+  assert.equal(notification.params.data, "prêt");
+  connection.adapter.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: "sse-id", method: "probe/sse" })}\n`);
+  const reply = await nextResponseFor(connection, ["sse-id"]);
+  assert.equal(reply.result.text, "réponse");
+  const forwarded = requests.find(({ message }) => message.method === "probe/sse");
+  assert.equal(forwarded.headers["mcp-session-id"], "sse-session");
+  assert.equal(forwarded.headers["mcp-protocol-version"], "2025-06-18");
+  assert.equal(forwarded.headers["x-roblox-mcp-server-name"], "sse-adapter");
+  const closed = new Promise((resolve) => connection.adapter.once("close", resolve));
+  connection.adapter.kill("SIGTERM");
+  await Promise.race([
+    closed,
+    new Promise((_, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Native adapter did not exit with stdin open.")), 5000);
+      timeout.unref();
+    }),
+  ]);
+  assert.equal(sessionDeleted, true);
+});
+
+for (const shutdown of ["SIGTERM", "EOF"]) {
+  test(`native adapter exits on ${shutdown} immediately after initialization`, { timeout: 5000 }, async (t) => {
+    const probe = await launchCancellationProbeCore();
+    const connection = launchAdapter({ ...process.env, ROBLOX_MCP_CORE_URL: probe.url }, "shutdown-adapter");
+    t.after(() => {
+      connection.adapter.kill("SIGKILL");
+      probe.server.closeAllConnections();
+      probe.server.close();
+    });
+    await initializeAdapter(connection);
+    const closed = new Promise((resolve) => connection.adapter.once("close", resolve));
+    if (shutdown === "EOF") connection.adapter.stdin.end();
+    else connection.adapter.kill(shutdown);
+    assert.equal(await closed, 0);
+  });
+}
+
+test("direct native adapter follows the active release pointer", { timeout: 10000 }, async (t) => {
+  const probe = await launchCancellationProbeCore();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "mcp-native-release-")));
+  const release = path.join(root, ".roblox-mcp-releases", "current");
+  const binaryName = process.platform === "win32" ? "roblox-mcp-adapter.exe" : "roblox-mcp-adapter";
+  await fs.mkdir(path.join(root, "dist"), { recursive: true });
+  await fs.mkdir(path.join(release, "dist"), { recursive: true });
+  await fs.mkdir(path.join(release, "node_modules"));
+  for (const directory of [root, release]) {
+    await fs.copyFile(path.join(repoRoot, "dist", binaryName), path.join(directory, "dist", binaryName));
+    await fs.chmod(path.join(directory, "dist", binaryName), 0o755);
+  }
+  await fs.writeFile(path.join(root, "dist/adapter.js"), 'throw new Error("The checkout helper must not run");');
+  await fs.writeFile(path.join(release, "dist/core.js"), "");
+  await fs.writeFile(path.join(release, "dist/adapter.js"), `process.stdout.write(JSON.stringify({url:${JSON.stringify(probe.url)}}));`);
+  const pointerRelease = process.platform === "win32" ? release : path.join(root, ".roblox-mcp-releases", "alias");
+  if (pointerRelease !== release) await fs.symlink(release, pointerRelease, "dir");
+  await fs.writeFile(path.join(root, ".roblox-mcp-current.json"), JSON.stringify({ releaseRoot: pointerRelease }));
+  const adapter = spawn(path.join(root, "dist", binaryName), ["--server-name", "native-release"], {
+    env: { ...process.env, ROBLOX_MCP_SERVER_ROOT: root }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  const connection = { adapter, nextMessage: createMessageReader(adapter.stdout) };
+  t.after(async () => {
+    const stopped = adapter.exitCode !== null || adapter.signalCode !== null ? Promise.resolve() : new Promise(resolve => adapter.once("close", resolve));
+    adapter.kill("SIGTERM");
+    await stopped;
+    probe.server.closeAllConnections();
+    probe.server.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const initialization = await initializeAdapter(connection);
+  assert.equal(initialization.result.serverInfo.name, "probe-core");
 });

@@ -16,8 +16,9 @@ import {
   writeLoaderToAutoexec,
 } from "../src/shared/autoexec.mjs";
 import { getLocalLanIp, getTailscaleIp } from "../src/shared/local-addresses.mjs";
-import { mcpServersRecipeJson } from "../src/shared/mcp-recipe.mjs";
+import { mcpServerEntry, mcpServersRecipeJson, mcpServerConfig as serverConfig, mcpServerArgs as serverArgs } from "../src/shared/mcp-recipe.mjs";
 import { installBuildDependencies, resolvePackageCommand } from "./package-command.mjs";
+import { installRustToolchain } from "./rust-toolchain.mjs";
 import { MAIN_REPO_URL } from "./repository-source.mjs";
 
 const DEFAULT_SERVER_NAME = "roblox-mcp";
@@ -172,6 +173,15 @@ main().catch((error) => {
 });
 
 async function main() {
+  if (process.argv.includes("--adapter-configs-json")) {
+    const configs = ALL_HARNESSES.flatMap((harness) => configPaths(harness.config).map((filePath) => ({
+      name: harness.name, path: filePath, kind: harness.config.kind,
+    })));
+    configs.push({ name: "Claude Code", path: homePath(".claude.json"), kind: "mcpServersJson" });
+    configs.push({ name: "VS Code Copilot", path: path.join(path.dirname(vscodeSettingsPath()), "mcp.json"), kind: "mcpServersJson" });
+    console.log(JSON.stringify(configs));
+    return;
+  }
   if (LIST_HARNESSES_MODE) {
     console.log(JSON.stringify(ALL_HARNESSES.filter((harness) => harness.id !== "manual").map((harness) => {
       const availability = HARNESS_AVAILABILITY.get(harness.id) || { detected: false, reason: "" };
@@ -241,7 +251,7 @@ async function main() {
       : await askYesNo("Optionally set up Ollama + embeddinggemma for semantic indexing", false);
 
   const serverRoot = path.resolve(CURRENT_REPO_DIR);
-  const serverEntry = path.join(serverRoot, "dist", "index.js");
+  const serverEntry = mcpServerEntry(serverRoot);
   const results = [];
 
   section("Install");
@@ -835,13 +845,20 @@ async function installServer(serverRoot, results, options = {}) {
       : commandExists("pnpm")
         ? "pnpm"
         : "npm";
+  if (process.argv.includes("--install-rust")) {
+    if (DRY_RUN) results.push({ status: "dry", message: "Would install Rust/Cargo if missing using rustup." });
+    else {
+      log("info", "Installing Rust/Cargo if missing…");
+      await installRustToolchain();
+    }
+  }
   await installBuildDependencies(
     runner,
     { cwd: serverRoot, label: `Installing dependencies with ${runner}`, dryRun: DRY_RUN },
     run
   );
   await run(runner, ["run", "build"], { cwd: serverRoot, label: "Building server" });
-  const serverEntry = path.join(serverRoot, "dist", "index.js");
+  const serverEntry = mcpServerEntry(serverRoot);
   if (!exists(serverEntry)) {
     if (DRY_RUN) {
       results.push({ status: "dry", message: `Would prepare server at ${serverRoot}` });
@@ -1695,15 +1712,15 @@ function escapeAppleScript(value) {
 
 async function configureClaudeCode(serverEntry) {
   if (!commandExists("claude")) {
-    throw new Error("Claude Code CLI not found. Run manually: claude mcp add --scope user " + SERVER_NAME + " -- node " + mcpServerArgs(serverEntry).map(quote).join(" "));
+    throw new Error("Claude Code CLI not found. Run manually: claude mcp add --scope user " + SERVER_NAME + " -- " + [serverEntry, ...mcpServerArgs(serverEntry)].map(quote).join(" "));
   }
-  await run("claude", ["mcp", "add", SERVER_NAME, "--scope", "user", "--", "node", ...mcpServerArgs(serverEntry)], { label: "Adding Claude Code MCP server" });
+  await run("claude", ["mcp", "add", SERVER_NAME, "--scope", "user", "--", serverEntry, ...mcpServerArgs(serverEntry)], { label: "Adding Claude Code MCP server" });
 }
 
 async function configureVsCodeCopilot(serverEntry) {
   const payload = JSON.stringify({
     name: SERVER_NAME,
-    command: "node",
+    command: serverEntry,
     args: mcpServerArgs(serverEntry),
   });
   if (!commandExists("code")) {
@@ -1745,7 +1762,7 @@ async function writeOpencodeJson(filePath, serverEntry) {
   json.mcp = json.mcp && typeof json.mcp === "object" ? json.mcp : {};
   json.mcp[SERVER_NAME] = {
     type: "local",
-    command: ["node", ...mcpServerArgs(serverEntry)],
+    command: [serverEntry, ...mcpServerArgs(serverEntry)],
     enabled: true,
   };
   await writeJson(filePath, json);
@@ -1756,7 +1773,7 @@ async function writeKiloJson(filePath, serverEntry) {
   json.mcp = json.mcp && typeof json.mcp === "object" ? json.mcp : {};
   json.mcp[SERVER_NAME] = {
     type: "local",
-    command: ["node", ...mcpServerArgs(serverEntry)],
+    command: [serverEntry, ...mcpServerArgs(serverEntry)],
     enabled: true,
   };
   await writeJson(filePath, json);
@@ -1774,7 +1791,7 @@ async function writeAmpJson(filePath, serverEntry) {
 
 async function writeCodexToml(filePath, serverEntry) {
   let text = exists(filePath) ? await fs.readFile(filePath, "utf8") : "";
-  const block = `[mcp_servers.${SERVER_NAME}]\ncommand = "node"\nargs = [${tomlArgs(serverEntry)}]\n`;
+  const block = `[mcp_servers.${SERVER_NAME}]\ncommand = "${tomlString(serverEntry)}"\nargs = [${tomlArgs(serverEntry)}]\n`;
   const escapedName = SERVER_NAME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`\\n?\\[mcp_servers\\.${escapedName}\\]\\n(?:[^\\[]|\\[(?!mcp_servers\\.))*`, "m");
   text = text.replace(re, "\n");
@@ -1786,7 +1803,7 @@ async function writeCodexToml(filePath, serverEntry) {
 async function writeContinueYaml(filePath, serverEntry) {
   const markerStart = `# ${SERVER_NAME}:start`;
   const markerEnd = `# ${SERVER_NAME}:end`;
-  const block = `${markerStart}\nmcpServers:\n  - name: ${SERVER_NAME}\n    command: node\n    args:\n${yamlArgs(serverEntry)}${markerEnd}\n`;
+  const block = `${markerStart}\nmcpServers:\n  - name: ${SERVER_NAME}\n    command: ${yamlString(serverEntry)}\n    args:\n${yamlArgs(serverEntry)}${markerEnd}\n`;
   let text = exists(filePath) ? await fs.readFile(filePath, "utf8") : "";
   const re = mcpMarkerRegex(SERVER_NAME);
   if (re.test(text)) text = text.replace(re, block);
@@ -1797,7 +1814,7 @@ async function writeContinueYaml(filePath, serverEntry) {
 async function writeGooseYaml(filePath, serverEntry) {
   const markerStart = `# ${SERVER_NAME}:start`;
   const markerEnd = `# ${SERVER_NAME}:end`;
-  const block = `${markerStart}\nextensions:\n  ${SERVER_NAME}:\n    command: node\n    args:\n${yamlArgs(serverEntry)}    enabled: true\n    type: stdio\n${markerEnd}\n`;
+  const block = `${markerStart}\nextensions:\n  ${SERVER_NAME}:\n    command: ${yamlString(serverEntry)}\n    args:\n${yamlArgs(serverEntry)}    enabled: true\n    type: stdio\n${markerEnd}\n`;
   let text = exists(filePath) ? await fs.readFile(filePath, "utf8") : "";
   const re = mcpMarkerRegex(SERVER_NAME);
   if (re.test(text)) text = text.replace(re, block);
@@ -1807,7 +1824,7 @@ async function writeGooseYaml(filePath, serverEntry) {
 
 async function writeVibeToml(filePath, serverEntry) {
   let text = exists(filePath) ? await fs.readFile(filePath, "utf8") : "";
-  const block = `[[mcp_servers]]\nname = "${SERVER_NAME}"\ntransport = "stdio"\ncommand = "node"\nargs = [${tomlArgs(serverEntry)}]\n`;
+  const block = `[[mcp_servers]]\nname = "${SERVER_NAME}"\ntransport = "stdio"\ncommand = "${tomlString(serverEntry)}"\nargs = [${tomlArgs(serverEntry)}]\n`;
   const re = new RegExp(`\\n?\\[\\[mcp_servers\\]\\]\\nname = "${escapeRe(SERVER_NAME)}"\\n(?:[^\\[]|\\[(?!\\[mcp_servers\\]\\]))*`, "m");
   text = text.replace(re, "\n");
   text = text.trimEnd();
@@ -1816,11 +1833,11 @@ async function writeVibeToml(filePath, serverEntry) {
 }
 
 function mcpServerConfig(serverEntry) {
-  return { command: "node", args: mcpServerArgs(serverEntry) };
+  return serverConfig(serverEntry, SERVER_NAME);
 }
 
 function mcpServerArgs(serverEntry) {
-  return [serverEntry, "--server-name", SERVER_NAME];
+  return serverArgs(serverEntry, SERVER_NAME);
 }
 
 function tomlArgs(serverEntry) {

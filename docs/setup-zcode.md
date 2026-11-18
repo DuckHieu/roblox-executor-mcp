@@ -17,12 +17,8 @@ The generated configuration has this shape:
   "mcp": {
     "servers": {
       "roblox-mcp": {
-        "command": "node",
-        "args": [
-          "/absolute/path/to/roblox-executor-mcp/dist/index.js",
-          "--server-name",
-          "roblox-mcp"
-        ]
+        "command": "/absolute/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter",
+        "args": ["--server-name", "roblox-mcp"]
       }
     }
   }

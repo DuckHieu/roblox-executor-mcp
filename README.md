@@ -45,6 +45,7 @@ MCP HTTP requests are limited to 1 MiB. Tool arguments are limited to 10,000 arr
 ## Prerequisites
 
 - **Node.js** 22.23.4+, 24.22.1+, or 26.12.1+ within those release lines. Node.js 24.22.1 is pinned in `.nvmrc`. These versions include the [October 2026 security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases).
+- **Rust and Cargo** for building the native stdio adapter. `npm run build` compiles it for the current platform and includes it in `dist`. AI harnesses launch the Rust binary directly. Node.js starts the background core when needed. Existing Node configurations can be migrated from the dashboard's Installation settings. If Rust is missing, use **Install Rust/Cargo** there, enable **Install Rust/Cargo if missing** in the installer, or run `npm run install:harnesses:cli -- --install-rust`.
 - **Bun** ≥ 1.3 for the interactive OpenTUI harness installer
 - **A Roblox executor** that supports `loadstring`, `request`, and (preferably) `WebSocket`
 

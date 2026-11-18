@@ -23,6 +23,7 @@
     furthestScreenIndex: 0,
     skipHarnessSetup: false,
     installSkill: true,
+    installRust: false,
     installConnector: true,
     selectedConnectorTargets: new Set(),
     connector: {
@@ -60,6 +61,7 @@
     manualInstallRecipe: document.getElementById("manualInstallRecipe"),
     backButton: document.getElementById("backButton"),
     installSkillCheckbox: document.getElementById("installSkillCheckbox"),
+    installRustCheckbox: document.getElementById("installRustCheckbox"),
     installConnectorCheckbox: document.getElementById("installConnectorCheckbox"),
     connectorTargets: document.getElementById("connectorTargets"),
     connectorEmptyState: document.getElementById("connectorEmptyState"),
@@ -154,6 +156,8 @@
     }
     showScreen(previous);
   });
+
+  elements.installRustCheckbox.addEventListener("change", () => { state.installRust = elements.installRustCheckbox.checked; });
 
   elements.installSkillCheckbox.addEventListener("change", () => {
     state.installSkill = elements.installSkillCheckbox.checked;
@@ -681,6 +685,7 @@
           harnessIds: [...state.selected],
           skipHarnessSetup: state.skipHarnessSetup,
           installSkill: state.installSkill,
+          installRust: state.installRust,
           connectorTargetIds: state.installConnector
             ? [...state.selectedConnectorTargets]
             : [],

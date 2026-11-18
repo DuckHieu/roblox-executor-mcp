@@ -12,12 +12,8 @@ If your AI client runs on macOS/Linux but Roblox is on a Windows machine, its st
 {
   "mcpServers": {
     "roblox-executor-mcp": {
-      "command": "node",
-      "args": [
-        "/path/to/roblox-executor-mcp/dist/index.js",
-        "--baseurl",
-        "http://<windows-ip>:16384"
-      ]
+      "command": "/path/to/roblox-executor-mcp/dist/roblox-mcp-adapter",
+      "args": ["--baseurl", "http://<windows-ip>:16384"]
     }
   }
 }
