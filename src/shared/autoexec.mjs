@@ -119,64 +119,163 @@ function getAutoexecCandidates() {
   }
 
   if (process.platform === "win32") {
-    const appData = windowsAppDataPath();
-    const localAppData = windowsLocalAppDataPath();
-    const candidates = [
-      {
-        id: "madium-autoexecute",
-        name: "Madium",
-        folder: path.join(appData, "Madium", "AutoExecute"),
-      },
-      {
-        id: "real-autoexec",
-        name: "Real",
-        folder: path.join(localAppData, "Real", "autoexec"),
-      },
-      {
-        id: "seliware-autoexec",
-        name: "Seliware",
-        folder: path.join(localAppData, "seliware-autoexec"),
-      },
-      {
-        id: "xeno-autoexec",
-        name: "Xeno",
-        folder: path.join(localAppData, "Xeno", "autoexec"),
-      },
-      {
-        id: "volt-autoexec",
-        name: "Volt",
-        folder: path.join(localAppData, "Volt", "autoexec"),
-      },
-      {
-        id: "potassium-autoexec",
-        name: "Potassium",
-        folder: path.join(localAppData, "Potassium", "autoexec"),
-      },
-      {
-        id: "wave-autoexecute",
-        name: "Wave",
-        folder: path.join(localAppData, "Wave", "AutoExecute"),
-      },
-      {
-        id: "synapse-z-autoexec",
-        name: "Synapse Z",
-        folder: path.join(localAppData, "Synapse Z", "autoexec"),
-      },
-    ];
+    return windowsCandidates(windowsAppDataPath(), windowsLocalAppDataPath());
+  }
 
-    const voltStagingRoot = path.join(localAppData, "Volt (Staging)");
-    if (folderExists(voltStagingRoot)) {
-      candidates.push({
-        id: "volt-staging-autoexec",
-        name: "Volt Staging",
-        folder: path.join(voltStagingRoot, "autoexec"),
-      });
-    }
-
-    return candidates;
+  if (process.platform === "linux") {
+    return linuxWinePrefixCandidates(homeDir);
   }
 
   return [];
+}
+
+function windowsCandidates(appData, localAppData) {
+  const candidates = [
+    {
+      id: "madium-autoexecute",
+      name: "Madium",
+      folder: path.join(appData, "Madium", "AutoExecute"),
+    },
+    {
+      id: "real-autoexec",
+      name: "Real",
+      folder: path.join(localAppData, "Real", "autoexec"),
+    },
+    {
+      id: "seliware-autoexec",
+      name: "Seliware",
+      folder: path.join(localAppData, "seliware-autoexec"),
+    },
+    {
+      id: "xeno-autoexec",
+      name: "Xeno",
+      folder: path.join(localAppData, "Xeno", "autoexec"),
+    },
+    {
+      id: "volt-autoexec",
+      name: "Volt",
+      folder: path.join(localAppData, "Volt", "autoexec"),
+    },
+    {
+      id: "potassium-autoexec",
+      name: "Potassium",
+      folder: path.join(localAppData, "Potassium", "autoexec"),
+    },
+    {
+      id: "wave-autoexecute",
+      name: "Wave",
+      folder: path.join(localAppData, "Wave", "AutoExecute"),
+    },
+    {
+      id: "synapse-z-autoexec",
+      name: "Synapse Z",
+      folder: path.join(localAppData, "Synapse Z", "autoexec"),
+    },
+  ];
+
+  const voltStagingRoot = path.join(localAppData, "Volt (Staging)");
+  if (folderExists(voltStagingRoot)) {
+    candidates.push({
+      id: "volt-staging-autoexec",
+      name: "Volt Staging",
+      folder: path.join(voltStagingRoot, "autoexec"),
+    });
+  }
+
+  return candidates;
+}
+
+// Linux launchers confirmed to run a Windows executor under Wine, and the executors each one runs:
+// Continuum runs Volt; MadLinux (open source) and madwine (closed source) run Madium.
+const VOLT_IDS = ["volt-autoexec", "volt-staging-autoexec"];
+const MADIUM_IDS = ["madium-autoexecute", "madium-local-autoexecute"];
+
+function linuxWinePrefixCandidates(homeDir) {
+  const dataHome = process.env.XDG_DATA_HOME || path.join(homeDir, ".local", "share");
+  const prefixes = [
+    { id: "continuum", label: "Continuum", executors: VOLT_IDS, folder: process.env.CONTINUUM_ROOT
+      ? path.join(process.env.CONTINUUM_ROOT, "pfx")
+      : path.join(dataHome, "continuum-launcher", "prefix", "pfx") },
+    { id: "madlinux", label: "MadLinux", executors: MADIUM_IDS, folder: path.join(dataHome, "madlinux", "compatdata", "pfx") },
+    ...madwinePrefixes(homeDir, dataHome)
+      .map((folder) => ({ id: "madwine", label: "madwine", executors: MADIUM_IDS, folder })),
+  ];
+
+  const candidates = [];
+  for (const prefix of prefixes) {
+    let users = [];
+    try {
+      users = fsSync.readdirSync(path.join(prefix.folder, "drive_c", "users")).filter((name) => name !== "Public");
+    } catch {
+      continue;
+    }
+    for (const user of users) {
+      const appDataDir = path.join(prefix.folder, "drive_c", "users", user, "AppData");
+      const wineCandidates = [
+        ...windowsCandidates(path.join(appDataDir, "Roaming"), path.join(appDataDir, "Local")),
+        // Both Madium launchers install Madium under AppData/Local, so its folders may live there instead of Roaming.
+        { id: "madium-local-autoexecute", name: "Madium", folder: path.join(appDataDir, "Local", "Madium", "AutoExecute") },
+      ];
+      for (const candidate of wineCandidates) {
+        if (!prefix.executors.includes(candidate.id)) continue;
+        candidates.push({
+          ...candidate,
+          id: `${prefix.id}-${user}-${candidate.id}`,
+          name: `${candidate.name} (${prefix.label})`,
+        });
+      }
+    }
+  }
+  return candidates;
+}
+
+// madwine (closed source) stores its chosen prefix as "prefix" in madwine/config.json and runs Wine with
+// WINEPREFIX=<prefix>/pfx. Fall back to searching its data folder when the config is missing or unreadable.
+function madwinePrefixes(homeDir, dataHome) {
+  const configHome = process.env.XDG_CONFIG_HOME || path.join(homeDir, ".config");
+  const found = new Set();
+  for (const configPath of [path.join(dataHome, "madwine", "config.json"), path.join(configHome, "madwine", "config.json")]) {
+    let prefix;
+    try {
+      prefix = findJsonString(JSON.parse(fsSync.readFileSync(configPath, "utf8")), "prefix");
+    } catch {
+      continue;
+    }
+    if (!prefix) continue;
+    prefix = prefix.replace(/^~(?=\/|$)/, homeDir);
+    for (const folder of [path.join(prefix, "pfx"), prefix]) {
+      if (folderExists(path.join(folder, "drive_c"))) {
+        found.add(folder);
+        break;
+      }
+    }
+  }
+  for (const folder of findWinePrefixes(path.join(dataHome, "madwine"), 3)) found.add(folder);
+  return [...found];
+}
+
+function findJsonString(value, key, depth = 3) {
+  if (!value || typeof value !== "object" || depth < 0) return undefined;
+  if (typeof value[key] === "string") return value[key];
+  for (const child of Object.values(value)) {
+    const match = findJsonString(child, key, depth - 1);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+function findWinePrefixes(root, depth) {
+  if (folderExists(path.join(root, "drive_c"))) return [root];
+  if (depth <= 0) return [];
+  let entries = [];
+  try {
+    entries = fsSync.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isDirectory())
+    .flatMap((entry) => findWinePrefixes(path.join(root, entry.name), depth - 1));
 }
 
 export function resolveAutoexecHome(options = {}) {

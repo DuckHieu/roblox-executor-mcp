@@ -398,7 +398,7 @@ async function runGetScriptMode() {
 async function maybeInstallAutoexec(loaderSnippet) {
   const targets = getDetectedAutoexecTargets();
   if (!targets.length) {
-    log("warn", "No supported autoexec folder found. Known macOS and Windows executor paths are checked automatically.");
+    log("warn", "No supported autoexec folder found. Known macOS and Windows executor paths, plus Volt via Continuum and Madium via MadLinux or madwine on Linux, are checked automatically.");
     return;
   }
 
