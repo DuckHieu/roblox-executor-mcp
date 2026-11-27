@@ -6,7 +6,7 @@ import {
   enumRobloxWindows,
   isSupported,
   type RobloxWindowInfo,
-} from "../../../platform/windows-screenshot.js";
+} from "../../../platform/screenshot.js";
 
 export default function register(server: McpServer): void {
   server.registerTool(
@@ -61,14 +61,14 @@ export default function register(server: McpServer): void {
           content: [
             {
               type: "text" as const,
-              text: "Window enumeration is only supported on Windows. Current platform: " + process.platform,
+              text: "Window enumeration is only supported on Windows and Linux. Current platform: " + process.platform,
             },
           ],
           isError: true,
         };
       }
 
-      const wins = enumRobloxWindows();
+      const wins = await enumRobloxWindows();
       if (wins.length === 0) {
         return {
           content: [{ type: "text" as const, text: "No visible Roblox windows found." }],

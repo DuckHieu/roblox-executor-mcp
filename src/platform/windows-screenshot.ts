@@ -20,10 +20,6 @@ export interface ScreenshotResult {
 export const DEFAULT_SCREENSHOT_MAX_WIDTH = 1280;
 export const DEFAULT_SCREENSHOT_JPEG_QUALITY = 70;
 
-export function isSupported(): boolean {
-  return process.platform === "win32";
-}
-
 export function enumRobloxWindows(): RobloxWindowInfo[] {
   const ps = `
 Add-Type @"
@@ -92,7 +88,7 @@ if ($found.Count -eq 0) {
   }
 }
 
-function captureWindowPNG(
+export function captureWindowPNG(
   hwnd: string,
   maxWidth: number = DEFAULT_SCREENSHOT_MAX_WIDTH,
   jpegQuality: number = DEFAULT_SCREENSHOT_JPEG_QUALITY
@@ -187,34 +183,4 @@ Write-Output 'OK'
     try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
     try { fs.unlinkSync(outFile); } catch { /* ignore */ }
   }
-}
-
-export function performScreenshot(pid?: number, maxWidth?: number): ScreenshotResult {
-  const windows = enumRobloxWindows();
-
-  if (windows.length === 0) {
-    return { error: "No visible Roblox windows found. Make sure Roblox is running and not minimized." };
-  }
-
-  let targets = windows;
-  if (pid !== undefined) {
-    targets = windows.filter((w) => w.pid === pid);
-    if (targets.length === 0) {
-      return {
-        error: `No Roblox window found for PID ${pid}. Available windows:\n` +
-          windows.map((w) => `  PID ${w.pid} — "${w.title}"`).join("\n"),
-      };
-    }
-  }
-
-  if (targets.length > 1 && pid === undefined) {
-    return {
-      needsDisambiguation: true,
-      windows: targets,
-    };
-  }
-
-  const target = targets[0]!;
-  const imageBase64 = captureWindowPNG(target.hwnd, maxWidth);
-  return { imageBase64, mimeType: "image/jpeg" };
 }

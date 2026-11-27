@@ -27,7 +27,7 @@ If your AI client runs on macOS/Linux but Roblox is on a Windows machine, its st
 | Remote unreachable | Adapter falls back to the local background core |
 | Local core already running | Adapter reuses the existing local core |
 
-Because tools execute in the selected background core, `screenshot-window` and `list-roblox-windows` run on the remote Windows host when `--baseurl` is connected.
+Because tools execute in the selected background core, `screenshot-window` and `list-roblox-windows` run on the remote host (Windows or Linux) when `--baseurl` is connected.
 
 ## Connector Options
 

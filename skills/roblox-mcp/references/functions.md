@@ -41,8 +41,8 @@ Do not use `execute` plus `print` as a substitute for returned data.
 
 ## Windows host tools
 
-- `list-roblox-windows`: List visible Roblox windows and PIDs on Windows.
-- `screenshot-window`: Capture a selected Roblox OS window on Windows.
+- `list-roblox-windows`: List visible Roblox windows and PIDs on Windows and Linux (X11/XWayland, or native Wayland on KDE Plasma).
+- `screenshot-window`: Capture a selected Roblox OS window on Windows and Linux (X11/XWayland, or native Wayland on KDE Plasma, which focuses the window first; needs ffmpeg).
 
 ## Selection rules
 

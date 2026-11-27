@@ -23,7 +23,7 @@ Use it to see connected Roblox clients, inspect scripts, run tools, view server 
 - **Instance Search** — CSS-like selectors and hierarchy trees.
 - **Remote Spy** — Intercept, log, block, and ignore Remotes/Bindables via [Cobalt](https://github.com/notpoiu/cobalt).
 - **GUI Interaction** — Click buttons and type into text boxes.
-- **Screenshot** — Capture Roblox window screenshots (Windows only).
+- **Screenshot** — Capture Roblox window screenshots (Windows; Linux via X11/XWayland + `ffmpeg` for Wine/Proton, Continuum and Sober, plus native Wayland windows on KDE Plasma via KWin + Spectacle).
 - **Multi-Client** — Connect multiple Roblox clients at once.
 
 ### Targeting multiple clients
@@ -88,7 +88,12 @@ npm run install:harnesses:preview
 
 Pass `-- --no-open` to either browser command to start it without opening a browser. Pass `-- --host 0.0.0.0` to access it from another device over your LAN or Tailscale; use the complete tokenized URL printed by the installer.
 
-The installer can also place the Roblox loader into a detected executor autoexec folder, such as MacSploit on macOS or supported Windows executor autoexec folders. Use the prompt, or run:
+The installer can also place the Roblox loader into a detected executor autoexec folder, such as MacSploit on macOS or supported Windows executor autoexec folders. On Linux only Madium and Volt are confirmed to work, and each runs through specific launchers:
+
+- **Volt**: [Continuum](https://azula.wtf/) only (closed source; preferred, trusted by the Volt team but not affiliated with it). Continuum supports Volt (production and Staging) and no other executor.
+- **Madium**: [MadLinux](https://github.com/bo-xd/madlinux) (open source; preferred) or [madwine](https://github.com/Ring0lw/madwine) (closed source).
+
+Sober executors are not detected: most are not commercially available, so how they store their workspace and autoexec files, and how they work in general, is not documented. Use the prompt, or run:
 
 ```bash
 npm run getscript -- --autoexec
