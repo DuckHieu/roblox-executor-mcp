@@ -2,170 +2,377 @@
   <img src="docs/banner-new.svg" alt="Roblox Executor MCP" width="900"/>
 </p>
 
-# Roblox Executor MCP Server
+# Roblox Executor MCP Server + LuaSkill
 
-An MCP server that allows Agents to interact with a running Roblox game client — execute code, inspect scripts, spy on remotes, and more.
+MCP Server cho phép AI Agent (Antigravity, Claude Code, Cursor, Codex CLI, Windsurf, ...) tương tác trực tiếp với Roblox client đang chạy: thực thi Luau, đọc & decompile script, tìm kiếm ngữ nghĩa, bắt Remote/Bindable, thao tác GUI, chụp màn hình cửa sổ Roblox và tự động rejoin khi bị kick/disconnect — **đóng gói kèm sẵn 2 AI Skills (`roblox-mcp` và `luaskill`)**.
 
-## Dashboard
+> Repo gốc (upstream): `https://gitlab.com/upio/roblox-executor-mcp`
 
-Roblox Executor MCP includes a local web dashboard at:
+---
 
-```text
-http://localhost:16384/
-```
+## Mục lục
 
-Use it to see connected Roblox clients, inspect scripts, run tools, view server logs, configure semantic search, and index games for semantic script search.
+- [Điểm nổi bật & bản nâng cấp trong repo này](#điểm-nổi-bật--bản-nâng-cấp-trong-repo-này)
+- [Yêu cầu môi trường](#yêu-cầu-môi-trường)
+- [Cài đặt nhanh từ A–Z](#cài-đặt-nhanh-từ-az)
+  - [Bước 1: Clone repo](#bước-1-clone-repo)
+  - [Bước 2: Build & cấu hình MCP cho AI Client](#bước-2-build--cấu-hình-mcp-cho-ai-client)
+  - [Bước 3: Cài đặt 2 Skills (`roblox-mcp` + `luaskill`)](#bước-3-cài-đặt-2-skills-roblox-mcp--luaskill)
+  - [Bước 4: Kết nối từ Roblox Executor](#bước-4-kết-nối-từ-roblox-executor)
+  - [Bước 5: Mở Web Dashboard](#bước-5-mở-web-dashboard)
+- [Danh sách đầy đủ 18 MCP Tools](#danh-sách-đầy-đủ-18-mcp-tools)
+- [Cách dùng Multi-Client & `rejoin-game`](#cách-dùng-multi-client--rejoin-game)
+- [Tổng quan bộ Skills đi kèm](#tổng-quan-bộ-skills-đi-kèm)
+- [Các lệnh phát triển & kiểm thử](#các-lệnh-phát-triển--kiểm-thử)
+- [Cấu trúc thư mục](#cấu-trúc-thư-mục)
+- [Xử lý sự cố thường gặp](#xử-lý-sự-cố-thường-gặp)
+- [Bảo mật & Giấy phép](#bảo-mật--giấy-phép)
 
-## Features
+---
 
-- **Code Execution** — Run Lua code and fetch data from the game client.
-- **Script Inspection** — Decompile scripts and search across all sources.
-- **Instance Search** — CSS-like selectors and hierarchy trees.
-- **Remote Spy** — Intercept, log, block, and ignore Remotes/Bindables via [Cobalt](https://github.com/notpoiu/cobalt).
-- **GUI Interaction** — Click buttons and type into text boxes.
-- **Screenshot** — Capture Roblox window screenshots (Windows; Linux via X11/XWayland + `ffmpeg` for Wine/Proton, Continuum and Sober, plus native Wayland windows on KDE Plasma via KWin + Spectacle).
-- **Multi-Client** — Connect multiple Roblox clients at once.
+## Điểm nổi bật & bản nâng cấp trong repo này
 
-### Targeting multiple clients
+Ngoài toàn bộ tính năng chuẩn của Roblox Executor MCP Server, bản này tích hợp thêm:
 
-Call `list-clients` to get connected client IDs, then pass `clientId` on Roblox tool calls, for example:
+1. **Tool `rejoin-game` & Auto-Rejoin tích hợp sẵn trong Connector** ([`src/tools/impl/clients/rejoin-game.ts`](src/tools/impl/clients/rejoin-game.ts), [`connector-src/utils/auto-rejoin.luau`](connector-src/utils/auto-rejoin.luau)):
+   - Tự theo dõi `GuiService.ErrorMessageChanged` và `RobloxPromptGui.ErrorPrompt` để tự động rejoin khi bị kick hoặc mất kết nối (mặc định bật, tắt bằng `getgenv().MCP_AutoRejoin = false`).
+   - Tự gọi `queue_on_teleport` để nạp lại connector MCP sau khi teleport xong.
+   - Hỗ trợ gọi chủ động qua MCP tool `rejoin-game` với các chế độ `rejoin`, `enable`, `disable`, `status`, chọn server mới hoặc `sameServer`, và `delaySeconds`.
+2. **Cải tiến Local Decompiler (Tovek / Fission)** ([`src/decompiler/run.ts`](src/decompiler/run.ts), [`src/decompiler/health.ts`](src/decompiler/health.ts), [`src/decompiler/settings.ts`](src/decompiler/settings.ts)):
+   - Tovek dùng cổng mặc định `16385` (`http://localhost:16385/decompile`) và truyền `--port` linh hoạt, tránh xung đột cổng `3000` với Shiny.
+   - Ưu tiên gửi binary trực tiếp qua `/decompile/raw` (`application/octet-stream`, tối đa 16 MiB, bỏ overhead base64) và tự fallback sang `/decompile` nếu gặp `404`.
+   - Lỗi từ chối riêng lẻ theo từng script (`HTTP 400/422`, `unsupported bytecode`, `cmpproto`, `newclass`) chỉ fallback script đó sang provider kế tiếp, không làm cooldown toàn server Tovek/Fission trong 60 giây.
+3. **Đóng gói sẵn trọn bộ 2 AI Skills trong [`skills/`](skills/)**:
+   - [`skills/roblox-mcp/`](skills/roblox-mcp/SKILL.md): Quy chuẩn chọn tool MCP tối ưu, tránh quét thừa và tuân thủ runtime pattern.
+   - [`skills/luaskill/`](skills/luaskill/SKILL.md): Bộ kiến thức kỹ thuật Lua / Luau / Roblox chuyên sâu (Module A–L) kèm playbook xử lý `BAC / Error Code 267` có điều kiện tại [`skills/luaskill/README.md`](skills/luaskill/README.md).
 
-```json
-{"name":"get-game-info","arguments":{"clientId":"<client ID>"}}
-```
+---
 
-Calls targeting different clients can run concurrently. `set-active-client` sets a default for your MCP session only; an explicit `clientId` overrides it for one call without changing that default. A disconnected or invalid target returns an error instead of switching to another client. Single-client use still works without selecting a target. OS window tools use `pid` rather than `clientId`.
+## Yêu cầu môi trường
 
-MCP HTTP requests are limited to 1 MiB. Tool arguments are limited to 10,000 array elements and object keys combined. Requests over these limits are rejected before tool validation.
+- **Node.js**: `22.23.4+`, `24.22.1+`, hoặc `26.12.1+` (`.nvmrc` pin `24.22.1`).
+- **Rust & Cargo**: Dùng để biên dịch native stdio adapter (`dist/roblox-mcp-adapter.exe` trên Windows hoặc `dist/roblox-mcp-adapter` trên macOS/Linux). Installer có tùy chọn tự cài Rust/Cargo nếu máy chưa có.
+- **Bun** `≥ 1.3`: Dùng cho CLI installer (OpenTUI) và một số script tiện ích.
+- **Roblox Executor**: Hỗ trợ `loadstring`, `request`, ưu tiên có `WebSocket`, và có `queue_on_teleport` nếu muốn dùng Auto-Rejoin nạp lại connector.
 
-## Tutorial
+---
 
-[![roblox-executor-mcp installation guide](http://img.youtube.com/vi/Tcy5RNf1TRc/0.jpg)](https://youtube.com/watch?v=Tcy5RNf1TRc)
+## Cài đặt nhanh từ A–Z
 
-## Prerequisites
-
-- **Node.js** 22.23.4+, 24.22.1+, or 26.12.1+ within those release lines. Node.js 24.22.1 is pinned in `.nvmrc`. These versions include the [October 2026 security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases).
-- **Rust and Cargo** for building the native stdio adapter. `npm run build` compiles it for the current platform and includes it in `dist`. AI harnesses launch the Rust binary directly. Node.js starts the background core when needed. Existing Node configurations can be migrated from the dashboard's Installation settings. If Rust is missing, use **Install Rust/Cargo** there, enable **Install Rust/Cargo if missing** in the installer, or run `npm run install:harnesses:cli -- --install-rust`.
-- **Bun** ≥ 1.3 for the interactive OpenTUI harness installer
-- **A Roblox executor** that supports `loadstring`, `request`, and (preferably) `WebSocket`
-
-## Quick Start
-
-### 1. Clone the server
+### Bước 1: Clone repo
 
 ```bash
-git clone https://gitlab.com/upio/roblox-executor-mcp.git
+git clone https://github.com/DuckHieu/roblox-executor-mcp.git
 cd roblox-executor-mcp
+npm install
 ```
 
-GitLab is the default source for installer and dashboard updates. Set
-`ROBLOX_MCP_REPOSITORY_HOST=github` to use the GitHub mirror for an update, or
-change `USE_GITLAB` in `scripts/repository-source.mjs` to change the default.
+### Bước 2: Build & cấu hình MCP cho AI Client
 
-### 2. Run the installer
+#### Cách A — Dùng trình cài đặt tự động (Khuyên dùng)
 
-The installer opens a guided browser setup. It builds the server, configures selected AI harnesses, optionally installs the packaged Roblox MCP skill and Roblox connector, and can register the shared server to run in the background with your computer.
+Mở giao diện cài đặt trên trình duyệt để tự build server, cấu hình AI Client, chép skill `roblox-mcp` và cài script vào thư mục `autoexec` của executor:
 
 ```bash
 npm run install:harnesses
 ```
 
-The browser opens with a one-time secure installer link. Keep the terminal open until setup finishes. The normal server build consumes the committed `connector.luau` artifact, so installs do not require Darklua. Connector developers can install the pinned tool with `rokit install`, edit `connector-src/`, and regenerate the artifact with `npm run build:connector`.
-
-For a terminal-only setup, use the explicit CLI installer. The CLI picker is built with [OpenTUI](https://opentui.com/) and runs through Bun:
+Hoặc dùng bản cài đặt trên terminal (CLI):
 
 ```bash
 npm run install:harnesses:cli
 ```
 
-If the interactive terminal picker is unavailable, add `-- --plain`. Press `s` in the picker or pass `-- --show-all-harnesses` to reveal every supported config target. After writing configs, both installers can automatically restart supported GUI harnesses that are currently running. CLI-only harness sessions still receive a restart instruction when they cannot be relaunched safely.
+Một số cờ hữu ích:
+- Tự cài Rust/Cargo nếu thiếu: `npm run install:harnesses:cli -- --install-rust`
+- Dùng chế độ text thuần (không TUI): `npm run install:harnesses:cli -- --plain`
+- Hiện toàn bộ AI harness được hỗ trợ: `npm run install:harnesses:cli -- --show-all-harnesses`
+- Xem trước giao diện web installer (không thay đổi file): `npm run install:harnesses:preview`
+- Không tự mở trình duyệt / lắng nghe mạng LAN: `npm run install:harnesses -- --no-open --host 0.0.0.0`
 
-To explore the browser flow without changing configs, installing packages, registering a service, or restarting harnesses, run:
+#### Cách B — Build & cấu hình thủ công
 
-```bash
-npm run install:harnesses:preview
+1. Build MCP Server + Rust stdio adapter:
+   ```bash
+   npm run build
+   ```
+   *(Server build sử dụng sẵn `connector.luau` đã biên dịch nên không bắt buộc cài Darklua. Nếu sửa `connector-src/`, cài `rokit install` rồi chạy `npm run build:connector`.)*
+
+2. Thêm cấu hình vào AI Client của bạn. Ví dụ cho **Antigravity trên Windows** tại `%USERPROFILE%\.gemini\config\mcp_config.json`:
+
+   ```json
+   {
+     "mcpServers": {
+       "roblox-mcp": {
+         "command": "C:\\path\\to\\roblox-executor-mcp\\dist\\roblox-mcp-adapter.exe",
+         "args": [
+           "--server-name",
+           "roblox-mcp"
+         ]
+       }
+     }
+   }
+   ```
+
+   Hướng dẫn chi tiết cho từng AI Client khác:
+
+   | AI Client | Tài liệu cấu hình |
+   | --- | --- |
+   | Antigravity | [docs/setup-antigravity.md](docs/setup-antigravity.md) |
+   | Cursor | [docs/setup-cursor.md](docs/setup-cursor.md) |
+   | Claude Code | [docs/setup-claude-code.md](docs/setup-claude-code.md) |
+   | Claude Desktop | [docs/setup-claude-desktop.md](docs/setup-claude-desktop.md) |
+   | Codex CLI | [docs/setup-codex.md](docs/setup-codex.md) |
+   | Windsurf | [docs/setup-windsurf.md](docs/setup-windsurf.md) |
+   | BLACKBOX AI | [docs/setup-blackbox.md](docs/setup-blackbox.md) |
+   | ZCode | [docs/setup-zcode.md](docs/setup-zcode.md) |
+
+---
+
+### Bước 3: Cài đặt 2 Skills (`roblox-mcp` + `luaskill`)
+
+Installer mặc định chỉ cài `skills/roblox-mcp`. Để dùng đầy đủ **cả `roblox-mcp` lẫn `luaskill`**, copy cả hai thư mục trong `skills/` vào thư mục skills của AI Client bạn đang dùng:
+
+#### Windows (Antigravity — PowerShell)
+
+```powershell
+$dst = "$env:USERPROFILE\.gemini\config\skills"
+New-Item -ItemType Directory -Path $dst -Force | Out-Null
+Copy-Item -Path ".\skills\roblox-mcp", ".\skills\luaskill" -Destination $dst -Recurse -Force
 ```
 
-Pass `-- --no-open` to either browser command to start it without opening a browser. Pass `-- --host 0.0.0.0` to access it from another device over your LAN or Tailscale; use the complete tokenized URL printed by the installer.
-
-The installer can also place the Roblox loader into a detected executor autoexec folder, such as MacSploit on macOS or supported Windows executor autoexec folders. On Linux only Madium and Volt are confirmed to work, and each runs through specific launchers:
-
-- **Volt**: [Continuum](https://azula.wtf/) only (closed source; preferred, trusted by the Volt team but not affiliated with it). Continuum supports Volt (production and Staging) and no other executor.
-- **Madium**: [MadLinux](https://github.com/bo-xd/madlinux) (open source; preferred) or [madwine](https://github.com/Ring0lw/madwine) (closed source).
-
-Sober executors are not detected: most are not commercially available, so how they store their workspace and autoexec files, and how they work in general, is not documented. Use the prompt, or run:
+#### macOS / Linux (Antigravity — Bash)
 
 ```bash
-npm run getscript -- --autoexec
+mkdir -p ~/.gemini/antigravity/skills
+cp -r ./skills/roblox-mcp ./skills/luaskill ~/.gemini/antigravity/skills/
 ```
 
-It can also help with:
+#### Claude Code / Codex / Cursor
 
-- cross-machine setup on the same LAN
-- copying the Roblox loader to your clipboard
-- optional Ollama `embeddinggemma` setup for semantic indexing
-- pulling latest repo changes before install/build
+Copy `./skills/roblox-mcp` và `./skills/luaskill` vào thư mục skills tương ứng của client (ví dụ `~/.claude/skills/`, `~/.codex/skills/`, hoặc `.cursor/skills/` trong workspace) rồi reload lại client để nhận skill.
 
-To update an existing install later, run:
+---
 
-```bash
-npm run update
-```
+### Bước 4: Kết nối từ Roblox Executor
 
-You can also open **Dashboard → Settings → Server updates** and select **Update now**.
-
-### Manual setup
-
-If you prefer to configure a client yourself, use the setup guide for your client:
-
-| Client         | Guide                                       |
-| -------------- | ------------------------------------------- |
-| Cursor         | [Setup Guide](docs/setup-cursor.md)         |
-| Claude Desktop | [Setup Guide](docs/setup-claude-desktop.md) |
-| Claude Code    | [Setup Guide](docs/setup-claude-code.md)    |
-| Codex CLI      | [Setup Guide](docs/setup-codex.md)          |
-| Windsurf       | [Setup Guide](docs/setup-windsurf.md)       |
-| Antigravity    | [Setup Guide](docs/setup-antigravity.md)    |
-| BLACKBOX AI    | [Setup Guide](docs/setup-blackbox.md)       |
-| ZCode          | [Setup Guide](docs/setup-zcode.md)          |
-
-### 3. Connect from Roblox
-
-The installer prints this for you. Put it in your executor or Auto Execute:
+Chạy đoạn loader sau trong Executor hoặc đặt vào thư mục **Auto Execute** (có thể cài tự động bằng `npm run getscript -- --autoexec`):
 
 ```lua
 while not getgenv().MCP_Loaded do
     local bridgeUrl = getgenv().BridgeURL or "localhost:16384"
-    pcall(function() loadstring(game:HttpGet("http://" .. bridgeUrl .. "/script.luau"))() end)
+    pcall(function()
+        loadstring(game:HttpGet("http://" .. bridgeUrl .. "/script.luau"))()
+    end)
 
     task.wait(0.15)
 end
 ```
 
-**Optional settings** (set before the `loadstring`):
+**Tùy chọn cấu hình** (khai báo *trước* đoạn `loadstring` ở trên):
 
 ```lua
-getgenv().BridgeURL = "10.0.0.4:16384"                  -- default: localhost:16384
-getgenv().DisableWebSocket = true                        -- force HTTP polling
-getgenv().DisableInitialScriptDecompMapping = true       -- skip initial decompilation
-getgenv().MCP_FailedScriptResyncInterval = 30            -- retry failed script syncs periodically
-getgenv().MCP_FailedScriptResyncBatchSize = 8            -- bound each periodic retry batch
+getgenv().BridgeURL = "10.0.0.4:16384"                -- Mặc định: localhost:16384
+getgenv().DisableWebSocket = true                      -- Bắt buộc dùng HTTP polling thay vì WebSocket
+getgenv().DisableInitialScriptDecompMapping = true     -- Bỏ qua bước decompile hàng loạt lúc mới kết nối
+getgenv().MCP_FailedScriptResyncInterval = 30          -- Chu kỳ (giây) thử sync lại các script lỗi
+getgenv().MCP_FailedScriptResyncBatchSize = 8          -- Số script tối đa mỗi lượt retry
+getgenv().MCP_AutoRejoin = false                       -- Tắt tự động rejoin khi bị kick/disconnect (mặc định: true)
 ```
 
-After the MCP server starts and Roblox connects, open the dashboard:
+---
+
+### Bước 5: Mở Web Dashboard
+
+Sau khi MCP server chạy và Roblox đã kết nối, mở trình duyệt tại:
 
 ```text
 http://localhost:16384/
 ```
 
-## Community
+Dashboard cho phép:
+- Xem danh sách Roblox client đang kết nối và kiểm tra trạng thái bridge.
+- Duyệt & đọc script, chạy thử MCP tools trực tiếp và xem log server.
+- Cấu hình Local/Hosted Decompiler (Tovek cổng `16385`, Fission cổng `8080`, Shiny cổng `3000`).
+- Cấu hình Semantic Search (tích hợp Ollama `embeddinggemma`) để tìm script theo chức năng.
 
-Have a suggestion or need help? Join the [Discord server](https://discord.gg/FJcJMuze7S).
+---
 
-## Security
+## Danh sách đầy đủ 18 MCP Tools
 
-> **This server allows arbitrary code execution.** Only use with AI clients you trust. Port `16384` has no authentication — **never expose it to the internet.** For cross-machine setups, use a local network, VPN, or SSH tunnel. See [Advanced](docs/advanced.md) for details.
+Toàn bộ tool được đăng ký tại [`src/tools/index.ts`](src/tools/index.ts):
 
-## License
+### 1. Quản lý Client & Rejoin
+| Tool | Chức năng |
+| --- | --- |
+| `list-clients` | Liệt kê tất cả Roblox client đang kết nối kèm `clientId`, game, player, trạng thái. |
+| `set-active-client` | Chọn client mặc định cho phiên MCP hiện tại. |
+| `rejoin-game` | Rejoin game thủ công (`action="rejoin"`) hoặc bật/tắt/kiểm tra Auto-Rejoin (`enable`, `disable`, `status`). |
 
-[MIT](LICENSE)
+### 2. Thực thi mã Luau
+| Tool | Chức năng |
+| --- | --- |
+| `execute` | Chạy đoạn mã Luau trên client (dùng cho thao tác tạo hiệu ứng / thay đổi trạng thái). |
+| `execute-file` | Chạy trực tiếp một file `.lua` / `.luau` từ ổ đĩa trên Roblox client. |
+
+### 3. Đọc dữ liệu, Decompile & Tìm kiếm
+| Tool | Chức năng |
+| --- | --- |
+| `get-game-info` | Lấy thông tin PlaceId, JobId, tên game, người chơi hiện tại. |
+| `get-descendants-tree` | Xem cây phân cấp Instance (hỗ trợ `summaryOnly=true` để tiết kiệm token). |
+| `search-instances` | Tìm Instance bằng selector kiểu CSS (`QueryDescendants`) nhanh và chính xác. |
+| `get-script-content` | Đọc / decompile mã nguồn của `LocalScript` hoặc `ModuleScript` (hỗ trợ đọc theo khoảng dòng). |
+| `script-grep` | Tìm chuỗi / regex trên toàn bộ mã nguồn script đã đồng bộ. |
+| `semantic-search-scripts` | Tìm script theo ý nghĩa / hành vi bằng embedding index. |
+| `get-data-by-code` | Chạy đoạn Luau nhỏ và **trả về dữ liệu thô** (table, string, number, boolean). |
+| `get-console-output` | Đọc log `print` / `warn` / `error` mới nhất từ console Roblox. |
+
+### 4. Remote Spy (Cobalt)
+| Tool | Chức năng |
+| --- | --- |
+| `remote-spy` | Theo dõi, liệt kê, xem tham số, chặn (block) hoặc bỏ qua (ignore) các `RemoteEvent`, `RemoteFunction`, `BindableEvent`, `BindableFunction`. |
+
+### 5. Tương tác GUI
+| Tool | Chức năng |
+| --- | --- |
+| `click-button` | Nhấn vào `GuiButton` (`TextButton` / `ImageButton`) trong giao diện game. |
+| `type-text-box` | Nhập văn bản vào `TextBox` trong giao diện game. |
+
+### 6. Cửa sổ hệ điều hành (OS Windows)
+| Tool | Chức năng |
+| --- | --- |
+| `list-roblox-windows` | Liệt kê các cửa sổ Roblox đang mở kèm `pid` và kích thước. |
+| `screenshot-window` | Chụp ảnh màn hình cửa sổ Roblox theo `pid` (Windows; Linux qua X11/XWayland + `ffmpeg` hoặc KDE KWin + Spectacle). |
+
+---
+
+## Cách dùng Multi-Client & `rejoin-game`
+
+### Chọn mục tiêu khi mở nhiều acc Roblox cùng lúc
+
+1. Gọi `list-clients` để lấy danh sách `clientId`.
+2. Gọi `set-active-client` để cố định client mặc định cho phiên hiện tại, **hoặc** truyền trực tiếp `clientId` vào từng lệnh:
+
+```json
+{
+  "name": "get-game-info",
+  "arguments": {
+    "clientId": "<client ID>"
+  }
+}
+```
+
+- Các lệnh nhắm vào những `clientId` khác nhau chạy song song độc lập.
+- Nếu `clientId` không tồn tại hoặc đã ngắt kết nối, server báo lỗi thay vì tự nhảy sang client khác.
+- Các tool cửa sổ OS (`list-roblox-windows`, `screenshot-window`) nhận `pid` thay vì `clientId`.
+- Giới hạn request MCP HTTP: tối đa `1 MiB` và `10,000` phần tử mảng/key object.
+
+### Ví dụ gọi `rejoin-game`
+
+Rejoin sang server mới sau `0.5` giây:
+
+```json
+{
+  "name": "rejoin-game",
+  "arguments": {
+    "action": "rejoin",
+    "sameServer": false,
+    "delaySeconds": 0.5
+  }
+}
+```
+
+Kiểm tra hoặc tắt/bật Auto-Rejoin khi bị kick:
+
+```json
+{ "name": "rejoin-game", "arguments": { "action": "status" } }
+{ "name": "rejoin-game", "arguments": { "action": "disable" } }
+{ "name": "rejoin-game", "arguments": { "action": "enable" } }
+```
+
+---
+
+## Tổng quan bộ Skills đi kèm
+
+### 1. `skills/roblox-mcp`
+Hướng dẫn AI sử dụng MCP tiết kiệm context và chính xác:
+- Ưu tiên tool chuyên biệt (`search-instances`, `script-grep`, `get-script-content`) trước khi chạy Luau tùy ý.
+- Dùng `QueryDescendants` và `filtergc` thay vì quét toàn bộ `GetDescendants()` / `getgc()`.
+- Dùng `get-data-by-code` khi cần lấy giá trị; chỉ dùng `execute` / `execute-file` khi cần thực hiện hành động tạo tác dụng phụ.
+- Tài liệu tham chiếu đi kèm:
+  - [`skills/roblox-mcp/references/functions.md`](skills/roblox-mcp/references/functions.md)
+  - [`skills/roblox-mcp/references/runtime-patterns.md`](skills/roblox-mcp/references/runtime-patterns.md)
+  - [`skills/roblox-mcp/references/bad-practices.md`](skills/roblox-mcp/references/bad-practices.md)
+
+### 2. `skills/luaskill`
+Bộ kỹ năng kỹ thuật Lua / Luau / Roblox toàn diện ([`skills/luaskill/SKILL.md`](skills/luaskill/SKILL.md)), chia thành 12 module:
+- **Module A–C**: Lua/Luau VM internals, Upvalues, Deep Metatable Engineering, Coroutine & Async patterns.
+- **Module D–F**: Roblox Advanced Patterns (ECS, DataStore, Networking), Obfuscation & Deobfuscation, Executor Internals.
+- **Module G–I**: Tham chiếu MCP Tools đầy đủ, Research Engine, Performance & Memory Profiling.
+- **Module J–K**: Pipeline Reverse Engineering & Production Boilerplates.
+- **Module L & [`skills/luaskill/README.md`](skills/luaskill/README.md)**: Playbook xử lý chống kick **BAC Anti-Cheat (`Error Code 267`)** — *chỉ kích hoạt có điều kiện khi game thực sự dùng BAC*.
+
+---
+
+## Các lệnh phát triển & kiểm thử
+
+| Lệnh | Mô tả |
+| --- | --- |
+| `npm run build` | Biên dịch TypeScript server và Rust stdio adapter vào `dist/`. |
+| `npm run build:connector` | Đóng gói `connector-src/init.luau` thành `connector.luau` bằng Darklua. |
+| `npm run build:all` | Chạy `build:connector` rồi `build`. |
+| `npm test` | Build toàn bộ + chạy test Node (`tests/*.test.mjs`) và Luau (`tests/connector-modules.test.luau`). |
+| `npm run dev` | Chạy server ở chế độ phát triển. |
+| `npm run start` | Khởi chạy bản đã build tại `dist/index.js`. |
+| `npm run getscript -- --autoexec` | In loader hoặc cài trực tiếp vào thư mục Auto Execute của executor. |
+| `npm run install:harnesses` | Mở Web Installer để cấu hình AI Client. |
+| `npm run install:harnesses:cli` | Mở CLI Installer (OpenTUI). |
+| `npm run update` | Cập nhật server (cũng có nút **Update now** trong Dashboard → Settings). |
+
+---
+
+## Cấu trúc thư mục
+
+```text
+roblox-executor-mcp/
+├── adapter/                 # Mã nguồn Rust cho native stdio adapter (roblox-mcp-adapter)
+├── connector-src/           # Mã nguồn Luau của connector phía Roblox
+│   ├── init.luau            # Entry point connector
+│   ├── bridge/handlers/     # Xử lý các lệnh MCP phía client (bao gồm rejoin-game)
+│   └── utils/auto-rejoin.luau # Module tự động rejoin + queue_on_teleport
+├── connector.luau           # Bản connector đã bundle sẵn bằng Darklua
+├── src/                     # Mã nguồn TypeScript MCP server, HTTP API, Dashboard & Decompiler
+│   ├── decompiler/          # Tích hợp Tovek (16385), Fission (8080), Shiny (3000)
+│   ├── http/                # Web Dashboard & Bridge HTTP/WebSocket (port 16384)
+│   └── tools/impl/          # Toàn bộ 18 MCP tools
+├── skills/
+│   ├── roblox-mcp/          # Skill hướng dẫn dùng MCP tối ưu
+│   └── luaskill/            # Skill Lua / Luau / Roblox nâng cao + BAC playbook
+├── scripts/                 # Build scripts, Web/CLI Harness Installer, Updater
+├── docs/                    # Hướng dẫn cấu hình từng AI Client & nâng cao (advanced.md)
+└── tests/                   # Unit & regression tests (Node + Luau)
+```
+
+---
+
+## Xử lý sự cố thường gặp
+
+- **AI Client không thấy tool MCP**:
+  - Đảm bảo đã chạy `npm install && npm run build` và file `dist/roblox-mcp-adapter.exe` (hoặc `dist/roblox-mcp-adapter`) đã tồn tại.
+  - Kiểm tra lại đường dẫn tuyệt đối trong file cấu hình MCP của AI Client và bấm Reload/Refresh MCP Servers.
+- **Lỗi build Rust adapter**:
+  - Máy chưa có Rust/Cargo → chạy `npm run install:harnesses:cli -- --install-rust` hoặc cài tại https://rustup.rs/.
+- **Executor không kết nối được WebSocket**:
+  - Thêm `getgenv().DisableWebSocket = true` trước đoạn `loadstring` để chuyển sang HTTP polling ổn định.
+- **Tovek local decompiler bị trùng cổng**:
+  - Bản này đã chuyển mặc định Tovek sang cổng `16385` (`http://localhost:16385/decompile`) để không đụng Shiny (`3000`). Có thể chỉnh lại trong **Dashboard → Settings → Decompiler**.
+- **Auto-rejoin teleport xong không tự nối lại MCP**:
+  - Kiểm tra executor có hỗ trợ `queue_on_teleport` hay không, hoặc đặt loader cố định vào thư mục **Auto Execute** (`npm run getscript -- --autoexec`).
+
+---
+
+## Bảo mật & Giấy phép
+
+> **Cảnh báo bảo mật:** Server này cho phép thực thi mã Luau tùy ý trên Roblox client đang kết nối. Cổng `16384` **không có xác thực** — **tuyệt đối không mở port này trực tiếp ra internet công cộng**. Chỉ chạy trên máy cục bộ, mạng LAN tin cậy, Tailscale/VPN hoặc SSH tunnel. Xem thêm tại [docs/advanced.md](docs/advanced.md).
+
+- Giấy phép: [MIT](LICENSE)
