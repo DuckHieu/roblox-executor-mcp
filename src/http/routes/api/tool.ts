@@ -370,6 +370,7 @@ export async function POST(req: IncomingMessage, res: ServerResponse): Promise<v
       "get-descendants-tree": "get-descendants-tree",
       "get-game-info": "get-game-info",
       "remote-spy": "remote-spy",
+      "rejoin-game": "rejoin-game",
     };
 
     const robloxType = dispatchTypes[type];
@@ -378,7 +379,7 @@ export async function POST(req: IncomingMessage, res: ServerResponse): Promise<v
     // Build data for the client
     const data: Record<string, unknown> = {};
 
-    if (type === "remote-spy") {
+    if (type === "remote-spy" || type === "rejoin-game") {
       Object.assign(data, params);
     }
 

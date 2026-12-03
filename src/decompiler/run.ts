@@ -899,6 +899,41 @@ async function runCustom(
   }
 }
 
+async function runTovek(
+  provider: DecompilerProviderSettings,
+  bytecode: Buffer,
+  bytecodeBase64: string,
+  timeoutMs: number
+): Promise<ProviderRunResult> {
+  const flags = Object.entries(TOVEK_FLAGS)
+    .filter(([key]) => provider.options[key] === true)
+    .map(([, flag]) => flag);
+  const headers: Record<string, string> = {
+    "x-decompile-flags": flags.join(","),
+  };
+
+  const endpoint = resolveProviderEndpoint(provider.endpoint);
+  // Prefer Tovek's /decompile/raw route (16 MiB body cap, zero base64 decode overhead)
+  // whenever the endpoint targets the standard /decompile route, falling back on 404.
+  const rawEndpoint = endpoint.replace(/\/decompile\/?$/i, "/decompile/raw");
+  if (rawEndpoint !== endpoint || /\/decompile\/raw\/?$/i.test(endpoint)) {
+    const rawResult = await fetchText(
+      rawEndpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", ...headers },
+        body: bufferToArrayBuffer(bytecode),
+      },
+      timeoutMs
+    );
+    if (rawResult.ok || rawResult.statusCode !== 404) {
+      return rawResult;
+    }
+  }
+
+  return runPlainBase64(provider, bytecodeBase64, timeoutMs, headers);
+}
+
 async function runProvider(options: {
   id: DecompilerProviderId;
   provider: DecompilerProviderSettings;
@@ -932,12 +967,7 @@ async function runProvider(options: {
     return runPlainBase64(options.provider, options.bytecodeBase64, options.timeoutMs);
   }
   if (options.id === "tovek") {
-    const flags = Object.entries(TOVEK_FLAGS)
-      .filter(([key]) => options.provider.options[key] === true)
-      .map(([, flag]) => flag);
-    return runPlainBase64(options.provider, options.bytecodeBase64, options.timeoutMs, {
-      "x-decompile-flags": flags.join(","),
-    });
+    return runTovek(options.provider, options.bytecode, options.bytecodeBase64, options.timeoutMs);
   }
   if (options.id === "fission") {
     return runFission(options.provider, options.bytecodeBase64, options.timeoutMs);

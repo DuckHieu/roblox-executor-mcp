@@ -112,16 +112,8 @@ test("local decompiler setup installs changed binaries and restarts only their m
 
   for (const provider of ["fission", "shiny", "tovek"]) {
     await t.test(provider, async (t) => {
-      const port = provider === "tovek" ? 3000 : await availablePort();
-      const stopPort = provider === "tovek" ? null : port;
-      if (provider === "tovek") {
-        const probe = net.createServer();
-        const available = await new Promise((resolve) => {
-          probe.once("error", () => resolve(false));
-          probe.listen(3000, "127.0.0.1", () => probe.close(() => resolve(true)));
-        });
-        if (!available) return t.skip("Tovek's fixed port 3000 is already in use");
-      }
+      const port = await availablePort();
+      const stopPort = port;
       release = binary("v1");
       const [installed, concurrent] = provider === "tovek"
         ? await Promise.all([setup(provider, port), setup(provider, port)])
@@ -136,18 +128,15 @@ test("local decompiler setup installs changed binaries and restarts only their m
       if (provider === "tovek") {
         assert.equal(installed.version, "v2.7");
         assert.equal(await fs.readFile(path.join(installed.repoPath, "LICENSE.txt"), "utf8"), "MIT test license");
-        assert.equal(installed.runCommand.includes("--port"), false);
+        assert.equal(installed.runCommand.includes(`--port ${port}`), true);
         let status;
         await GET({ socket: { remoteAddress: "127.0.0.1" } }, {
           writeHead() {}, end(value) { status = JSON.parse(value); },
-        }, new URL("http://localhost/api/decompiler-settings/setup?provider=tovek"));
+        }, new URL(`http://localhost/api/decompiler-settings/setup?provider=tovek&endpoint=http://localhost:${port}/decompile`));
         assert.equal(status.serverRunning, true);
         assert.equal(status.version, "v2.7");
         assert.equal(status.latestVersion, "v2.7");
         assert.match(status.assetUrl, /Tovek-V2\.7-/);
-        const invalidPort = await setup(provider, await availablePort());
-        assert.equal(invalidPort.status, 500);
-        assert.match(invalidPort.error, /listens on port 3000/);
       }
       const original = await runningServer(port);
       const originalFile = await fs.stat(installed.binaryPath);

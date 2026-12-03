@@ -186,6 +186,24 @@ function transportError(errorMessage: string): boolean {
   );
 }
 
+function perScriptRejectionError(
+  id: DecompilerProviderId,
+  errorMessage: string,
+  statusCode?: number
+): boolean {
+  // Local decompilers (Tovek/Fission) return HTTP 400/422 for a single unsupported
+  // or malformed script (e.g. Luau v15, NEWCLASS, mutated CMPPROTO, or corrupt
+  // bytecode). Fall back for that script without pausing the healthy server for 60s.
+  if (id !== "tovek" && id !== "fission") return false;
+  if (statusCode === 400 || statusCode === 422) return true;
+  const text = errorMessage.toLowerCase();
+  return (
+    text.includes("unsupported bytecode") ||
+    text.includes("cmpproto") ||
+    text.includes("newclass")
+  );
+}
+
 function toSnapshot(
   health: DecompilerProviderHealthState,
   now: number
@@ -461,6 +479,10 @@ export function recordDecompilerProviderFailure(options: {
   } else if (rateLimitedError(options.errorMessage, options.statusCode)) {
     health.rateLimitedUntilMs = now + cooldownMs;
     health.status = "rate_limited";
+  } else if (perScriptRejectionError(options.id, options.errorMessage, options.statusCode)) {
+    // Per-script rejection: let this script fall back to the next provider without
+    // poisoning health or triggering a 60s cooldown on a healthy local server.
+    if (health.status === "unknown") health.status = "healthy";
   } else if (transportError(options.errorMessage)) {
     health.failureCount += 1;
     health.status = "unknown";

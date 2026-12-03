@@ -389,44 +389,67 @@ test("existing decompiler settings gain an optional Tovek provider", () => {
   assert.deepEqual(settings.providerOrder.slice(0, 2), ["fission", "builtin"]);
   assert.equal(settings.providerOrder.includes("tovek"), true);
   assert.equal(settings.providers.tovek.enabled, false);
-  assert.equal(settings.providers.tovek.endpoint, "http://localhost:3000/decompile");
+  assert.equal(settings.providers.tovek.endpoint, "http://localhost:16385/decompile");
   assert.equal(settings.runtime.providerTimeoutsMs.tovek, 15000);
 });
 
-test("Tovek receives base64 bytecode and supported output flags through the decompiler runner", async (t) => {
+test("Tovek sends raw bytecode to /decompile/raw with flags and isolates per-script 400 fallback", async (t) => {
   const http = await import("node:http");
   const received = [];
+  let rejectNextRaw = false;
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    received.push({ path: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
+    const buf = Buffer.concat(chunks);
+    received.push({ path: req.url, headers: req.headers, body: buf });
+    if (rejectNextRaw) {
+      rejectNextRaw = false;
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad request: CMPPROTO unsupported");
+      return;
+    }
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("return 42");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const settings = normalizeDecompilerSettingsInput({
-    providerOrder: ["tovek"],
-    providers: { tovek: {
-      enabled: true,
-      endpoint: `http://127.0.0.1:${server.address().port}/decompile`,
-      options: { dontReuseVar: true, compactStyle: true, assumeStandardLibraries: false, strictNoSyntheticControl: true },
-    } },
+    providerOrder: ["tovek", "builtin"],
+    providers: {
+      tovek: {
+        enabled: true,
+        endpoint: `http://127.0.0.1:${server.address().port}/decompile`,
+        options: { dontReuseVar: true, compactStyle: true, assumeStandardLibraries: false, strictNoSyntheticControl: true },
+      },
+      builtin: { enabled: true },
+    },
   });
-  const bytecodeBase64 = Buffer.from([6, 0, 1, 203, 255]).toString("base64");
+  const rawBytes = Buffer.from([6, 0, 1, 203, 255]);
+  const bytecodeBase64 = rawBytes.toString("base64");
   const result = await decompileBytecode(settings, { bytecodeBase64, requestedProvider: "tovek" });
   assert.equal(result.ok, true, result.error);
   assert.equal(result.providerId, "tovek");
   assert.equal(result.source, "-- Decompiled with Tovek\nreturn 42");
-  assert.equal(received[0].path, "/decompile");
-  assert.equal(received[0].headers["content-type"], "text/plain");
-  assert.equal(received[0].body, bytecodeBase64);
+  assert.equal(received[0].path, "/decompile/raw");
+  assert.equal(received[0].headers["content-type"], "application/octet-stream");
+  assert.deepEqual(received[0].body, rawBytes);
   assert.equal(received[0].headers["x-decompile-flags"], "DONT_REUSE_VAR,COMPACT_STYLE,STRICT_NO_SYNTHETIC_CONTROL");
 
   settings.providers.tovek.options = {};
   const defaults = await decompileBytecode(settings, { bytecodeBase64, requestedProvider: "tovek" });
   assert.equal(defaults.ok, true, defaults.error);
   assert.equal(received[1].headers["x-decompile-flags"], "");
+
+  // Per-script HTTP 400 falls back to builtin without cooling down Tovek
+  rejectNextRaw = true;
+  const fallback = await decompileBytecode(settings, { bytecodeBase64, builtinAvailable: true });
+  assert.equal(fallback.needsBuiltin, true);
+  assert.deepEqual(fallback.attemptedProviders, ["tovek", "builtin"]);
+
+  // Immediately next normal script still uses Tovek (no 60s cooldown)
+  const nextOk = await decompileBytecode(settings, { bytecodeBase64 });
+  assert.equal(nextOk.ok, true, nextOk.error);
+  assert.equal(nextOk.providerId, "tovek");
 });
 
 test("a custom decompiler provider can send JSON and read a nested JSON response", async (t) => {

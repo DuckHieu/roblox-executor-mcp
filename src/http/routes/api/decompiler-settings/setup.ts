@@ -272,7 +272,7 @@ async function extractTovekServer(archivePath: string, target: string, assetName
 }
 
 function runtimeForProvider(provider: SetupProviderId): ProviderRuntime {
-  const preferredPort = provider === "fission" ? 8080 : 3000;
+  const preferredPort = provider === "fission" ? 8080 : provider === "tovek" ? 16385 : 3000;
   const installPath = path.join(SETUP_ROOT, provider, LATEST_RELEASE);
   const asset = providerAsset(provider);
   return {
@@ -283,9 +283,11 @@ function runtimeForProvider(provider: SetupProviderId): ProviderRuntime {
     logPath: path.join(installPath, `${provider}-server.log`),
     endpoint: (port) => providerDecompileEndpoint(provider, port),
     args: (port) =>
-      provider === "tovek" ? [] : provider === "shiny"
-        ? ["serve", "--port", String(port)]
-        : ["--port", String(port), "--max-timeout", "30"],
+      provider === "tovek"
+        ? ["--port", String(port)]
+        : provider === "shiny"
+          ? ["serve", "--port", String(port)]
+          : ["--port", String(port), "--max-timeout", "30"],
     unsupportedError: asset
       ? undefined
       : provider === "shiny"
@@ -462,13 +464,6 @@ function endpointPreference(
     };
   }
 
-  if (provider === "tovek" && port !== 3000) {
-    return {
-      endpoint: configuredEndpoint,
-      error: "Tovek web-server listens on port 3000. Set the local endpoint to http://localhost:3000/decompile.",
-    };
-  }
-
   return {
     endpoint: providerDecompileEndpoint(provider, port),
     port,
@@ -543,7 +538,7 @@ async function chooseSetupPort(options: {
     return { ok: false, endpoint: preferred.endpoint, error: preferred.error };
   }
 
-  const explicitPort = preferred.port ?? (options.provider === "tovek" ? 3000 : undefined);
+  const explicitPort = preferred.port;
   if (explicitPort) {
     const statusUrl = providerStatusUrl(options.provider, explicitPort);
     if (isInstalled && await httpReady(statusUrl, 1500, options.provider === "tovek" ? 405 : undefined)) {
@@ -552,13 +547,6 @@ async function chooseSetupPort(options: {
     }
 
     const portIsAvailable = await localPortAvailable(explicitPort);
-    if (options.provider === "tovek" && !portIsAvailable) {
-      return {
-        ok: false,
-        endpoint: providerDecompileEndpoint(options.provider, explicitPort),
-        error: "Tovek requires port 3000, which is already in use. Stop that server or move Shiny to another port before running Tovek setup.",
-      };
-    }
     if (!isInstalled && explicitPort === options.preferredPort) {
       if (portIsAvailable) {
         return { ok: true, port: explicitPort, alreadyRunning: false };
@@ -618,7 +606,7 @@ async function startLocalDecompilerProvider(
   const port = loopbackPortFromEndpoint(configuredOrInstalledEndpoint, runtime.preferredPort);
   const endpoint = port ? runtime.endpoint(port) : configuredEndpoint || runtime.endpoint(runtime.preferredPort);
 
-  if (!port || (provider === "tovek" && port !== 3000)) {
+  if (!port) {
     return {
       ok: false,
       provider,
@@ -627,7 +615,7 @@ async function startLocalDecompilerProvider(
       binaryPath: installRecord?.binaryPath ?? runtime.binaryPath,
       logPath: installRecord?.logPath ?? runtime.logPath,
       started: false,
-      error: provider === "tovek" && port ? "Tovek web-server listens on port 3000. Update the local endpoint before starting it." : "Configured endpoint is not a localhost URL, so it cannot be auto-started on this MCP host.",
+      error: "Configured endpoint is not a localhost URL, so it cannot be auto-started on this MCP host.",
     };
   }
 
@@ -941,7 +929,7 @@ async function setupProvider(provider: SetupProviderId, configuredEndpoint?: str
         if (alreadyRunning) {
           logs.push(`Release SHA-256 hash changed; restarting ${provider} on port ${port}.`);
           logServerEvent("info", `[Decompiler] New ${provider} release downloaded, restarting it on port ${port}.`);
-          if (!stopManagedLocalProvider(installedBinaryPath, provider === "tovek" ? null : port) || !(await localPortAvailable(port))) {
+          if (!stopManagedLocalProvider(installedBinaryPath, port) || !(await localPortAvailable(port))) {
             return {
               ok: false,
               provider,

@@ -28,6 +28,8 @@ local ScriptContext: ScriptContext = cloneref(game:GetService("ScriptContext"))
 local HttpService: HttpService = cloneref(game:GetService("HttpService"))
 local LogService: LogService = cloneref(game:GetService("LogService"))
 local Players: Players = cloneref(game:GetService("Players"))
+local TeleportService: TeleportService = cloneref(game:GetService("TeleportService"))
+local GuiService: GuiService = cloneref(game:GetService("GuiService"))
 
 --// Libraries \\--
 
@@ -286,6 +288,15 @@ local function WaitForBridgeClientId(Bridge)
     return nil
 end
 
+local AutoRejoin = require("./utils/auto-rejoin").new({
+    TeleportService = TeleportService,
+    GuiService = GuiService,
+    CoreGui = CoreGui,
+    Players = Players,
+    BridgeURL = BridgeURL,
+    TaskLibrary = task,
+})
+
 require("./bridge/runtime")({
     CreateBridge = CreateBridge,
     RecordBridgeEnded = BridgeClient.RecordBridgeEnded,
@@ -304,5 +315,6 @@ require("./bridge/runtime")({
     MarketplaceService = MarketplaceService,
     RobloxReplicatedStorage = RobloxReplicatedStorage,
     VirtualInputManager = VirtualInputManager,
+    AutoRejoin = AutoRejoin,
     LuaEncode = LuaEncode,
 })

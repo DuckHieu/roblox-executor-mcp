@@ -1,3456 +1,4089 @@
-local a={cache={}::any}do do local function __modImpl()return function(b)
-local c=b.HttpService
-local d=b.BridgeURL
-local e=b.WebSocketAvailable
-local f=b.GetRegistrationInfo
-local g=b.SanitizeForOutput
-local h=b.LuaEncode
-local i=5
-local j=5
-local k=5
-local l=20
-local m=30
-local n=3
-local o=300
-local p=5
-local q={webSocketFailures=0,httpOnlyUntil=0}
-
-
-local r={};do
-r.__index=r
-
-function r.BindToType(s,t,u)
-s.Callbacks[t]=u
-end
-
-function r.BindToTypeRaw(s,t,u)
-s.Callbacks[t]=u
-s.RawCallbacks=s.RawCallbacks or{}
-s.RawCallbacks[t]=true
-end
-
-function r.CreateAlias(s,t,u)
-for v,w in u do
-s.Callbacks[w]=s.Callbacks[t]
-if s.RawCallbacks and s.RawCallbacks[t]then
-s.RawCallbacks[w]=true
-end
-end
-end
-
-function r.HandleMessage(s,t)
-if s.Callbacks[t.type]then
-local u,v=pcall(function()
-return s.Callbacks[t.type](t)
-end)
-
-if u and v==nil then
-return nil
-end
-
-if not u then
-return s:FormatResponse(v,t.id,true)
-end
-
-if s.RawCallbacks and s.RawCallbacks[t.type]then
-return{
-output=tostring(v),
-success=true,
-id=t.id
-}
-end
-
-return s:FormatResponse(v,t.id,false)
-end
-return nil
-end
-
-function r.FormatResponse(s,t,u,v)
-if v then
-return{
-error=tostring(t),
-success=false,
-id=u
-}
-end
-
-local w=g(t)
-if typeof(w)~="table"then
-w={w}
-end
-
-return{
-output=h(w,{
-Prettify=false
-}),
-success=true,
-id=u
-}
-end
-
-function r.IsAlive(s)
-local t,u=pcall(function()
-local t
-local u=task.spawn(function()
-local u,v=pcall(request,{
-Url="http://"..d,
-Method="GET"
-})
-
-if u then
-t=v
-end
-end)
-
-local v=os.clock()
-repeat task.wait(0.05)until t~=nil or os.clock()-v>5
-
-if t==nil then
-task.cancel(u)
-return false
-end
-
-
-if t.StatusCode==426 or t.StatusCode==200 then
-return true
-end
-
-return false
-end)
-
-if not t then
-return false
-end
-
-return u
-end
-end
-
-local function WaitForServer(s)
-local t=0.5
-local u=5
-local v=10
-local w=0
-
-while not s:IsAlive()do
-w+=1
-if w>=v then
-error("Failed to connect to bridge server after "..v.." attempts")
-end
-task.wait(t)
-t=math.min(t*1.5,u)
-end
-end
-
-
-local s=setmetatable({},{__index=r});do
-s.__index=s
-
-function s.new()
-local t=setmetatable({},s)
-WaitForServer(t)
-
-
-local u
-local v=task.spawn(function()
-local v,w=pcall(function()
-return WebSocket.connect("ws://"..d)
-end)
-if v then
-u=w
-end
-end)
-
-local w=os.clock()
-repeat
-task.wait(0.05)
-until u~=nil or os.clock()-w>i
-
-if u==nil then
-pcall(task.cancel,v)
-error("WebSocket connection timed out after "..i.." seconds")
-end
-
-t.WebSocket=u
-t.Connected=true
-t.Callbacks={}
-t.ClientId=nil
-t.Transport="ws"
-t.ConnectedAt=os.clock()
-t.LastReceivedAt=os.clock()
-t.HeartbeatSupported=false
-
-
-t.MessageConnection=t.WebSocket.OnMessage:Connect(function(x)
-t.LastReceivedAt=os.clock()
-
-local y,z=pcall(c.JSONDecode,c,x)
-if not y or type(z)~="table"then
-return
-end
-
-if z.type=="registered"then
-t.ClientId=z.clientId
-return
-end
-
-if z.type=="pong"then
-t.HeartbeatSupported=true
-return
-end
-
-task.spawn(function()
-local A=t:HandleMessage(z)
-if A then
-t:Send(A)
-end
-end)
-end)
-
-
-t.CloseConnection=t.WebSocket.OnClose:Connect(function()
-t.Connected=false
-end)
-
-
-if not t:Send(f())then
-t:Close()
-error"Failed to send WebSocket registration."
-end
-
-local x=os.clock()
-repeat
-task.wait(0.05)
-until(
-t.ClientId~=nil or
-not t.Connected or
-os.clock()-x>j
-)
-
-if t.ClientId==nil then
-t:Close()
-error"WebSocket registration was not acknowledged."
-end
-
-
-t.HeartbeatThread=task.spawn(function()
-local y=0
-while t.Connected do
-task.wait(k)
-if not t.Connected then
-break
-end
-
-if not t:Send{type="ping"}then
-t.Connected=false
-break
-end
-
-if t.HeartbeatSupported then
-if os.clock()-t.LastReceivedAt>l then
-t.Connected=false
-break
-end
-elseif os.clock()-t.LastReceivedAt>l then
-if t:IsAlive()then
-y=0
-else
-y+=1
-if y>=3 then
-t.Connected=false
-break
-end
-end
-end
-end
-end)
-
-return t
-end
-
-function s.Send(t,u)
-if not t.Connected then
-return false
-end
-
-local v,w=pcall(c.JSONEncode,c,u)
-if not v then
-return false
-end
-
-local x=pcall(function()
-t.WebSocket:Send(w)
-end)
-if not x then
-t.Connected=false
-end
-
-return x
-end
-
-function s.Close(t)
-t.Connected=false
-
-if t.HeartbeatThread and coroutine.running()~=t.HeartbeatThread then
-pcall(task.cancel,t.HeartbeatThread)
-end
-
-if t.MessageConnection then
-pcall(function()
-t.MessageConnection:Disconnect()
-end)
-end
-
-if t.CloseConnection then
-pcall(function()
-t.CloseConnection:Disconnect()
-end)
-end
-
-pcall(function()
-t.WebSocket:Close()
-end)
-end
-
-function s.WaitForDisconnect(t)
-while t.Connected do
-task.wait(0.1)
-end
-t:Close()
-end
-end
-
-
-local t=setmetatable({},{__index=r});do
-t.__index=t
-
-function t.new()
-local u=setmetatable({},t)
-WaitForServer(u)
-
-u.Connected=true
-u.Callbacks={}
-u.PollInterval=0.1
-u.ClientId=nil
-u.Transport="http"
-
-if not u:Register()then
-u.Connected=false
-error"Failed to register with the bridge server over HTTP."
-end
-
-
-u.PollThread=task.spawn(function()
-local v=0
-
-while u.Connected do
-local w=false
-local x,y=pcall(function()
-local x=request{
-Url="http://"..d.."/poll?clientId="..c:UrlEncode(u.ClientId),
-Method="GET"
-}
-
-if x.StatusCode~=204 and x.StatusCode~=200 then
-return x.StatusCode
-end
-
-if x.Body and x.Body~=""then
-local y=c:JSONDecode(x.Body)
-local z={}
-if typeof(y)=="table"and y.type==nil and#y>0 then
-z=y
-elseif typeof(y)=="table"and y.type~=nil then
-z={y}
-end
-
-for A,B in ipairs(z)do
-w=true
-task.spawn(function()
-local C=u:HandleMessage(B)
-if C==nil then
-return
-end
-
-u:Respond(C)
-end)
-end
-end
-
-return x.StatusCode
-end)
-
-if x and(y==200 or y==204)then
-v=0
-elseif x and y==404 then
-u.Connected=false
-break
-else
-v+=1
-if v>=p then
-u.Connected=false
-break
-end
-
-task.wait(math.min(0.25*2^v,4))
-end
-
-if u.RetryWebSocketAt and os.clock()>=u.RetryWebSocketAt then
-u.Connected=false
-break
-end
-
-if not w then
-task.wait(u.PollInterval)
-end
-end
-end)
-
-return u
-end
-
-function t.Register(u)
-local v,w=pcall(function()
-local v=request{
-Url="http://"..d.."/register",
-Method="POST",
-Headers={["Content-Type"]="application/json"},
-Body=c:JSONEncode(f()),
-}
-if v.StatusCode~=200 or not v.Body then
-return nil
-end
-
-local w=c:JSONDecode(v.Body)
-if type(w)~="table"or type(w.clientId)~="string"then
-return nil
-end
-
-return w.clientId
-end)
-
-if not v or w==nil then
-return false
-end
-
-u.ClientId=w
-return true
-end
-
-function t.Respond(u,v)
-local w=c:JSONEncode(v)
-
-for x=1,3 do
-local y,z=pcall(request,{
-Url="http://"..d.."/respond",
-Method="POST",
-Headers={["Content-Type"]="application/json"},
-Body=w,
-})
-if y and type(z)=="table"and z.StatusCode==200 then
-return true
-end
-
-task.wait(0.25*x)
-end
-
-return false
-end
-
-function t.WaitForDisconnect(u)
-while u.Connected do
-task.wait(0.1)
-end
-end
-end
-
-
+local __MCP_CONNECTOR_MODULES = { cache = {} :: any }
+do
+    -- module: connector-src/bridge/client.luau
+    do
+        local function __modImpl()
+return function(context)
+local HttpService = context.HttpService
+local BridgeURL = context.BridgeURL
+local WebSocketAvailable = context.WebSocketAvailable
+local GetRegistrationInfo = context.GetRegistrationInfo
+local SanitizeForOutput = context.SanitizeForOutput
+local LuaEncode = context.LuaEncode
+local WebSocketConnectTimeout = 5
+local WebSocketRegisterTimeout = 5
+local WebSocketPingInterval = 5
+local WebSocketStaleTimeout = 20
+local WebSocketShortSessionSeconds = 30
+local WebSocketMaxFailures = 3
+local WebSocketRetryAfterSeconds = 300
+local HttpMaxPollFailures = 5
+local TransportState = { webSocketFailures = 0, httpOnlyUntil = 0 }
+
+--// Base Bridge Class \\--
+local BaseBridge = {}; do
+    BaseBridge.__index = BaseBridge
+    
+    function BaseBridge:BindToType(type, callback)
+        self.Callbacks[type] = callback
+    end
+
+    function BaseBridge:BindToTypeRaw(type, callback)
+        self.Callbacks[type] = callback
+        self.RawCallbacks = self.RawCallbacks or {}
+        self.RawCallbacks[type] = true
+    end
+
+    function BaseBridge:CreateAlias(type, aliases)
+        for _, alias in aliases do
+            self.Callbacks[alias] = self.Callbacks[type]
+            if self.RawCallbacks and self.RawCallbacks[type] then
+                self.RawCallbacks[alias] = true
+            end
+        end
+    end
+
+    function BaseBridge:HandleMessage(data)
+        if self.Callbacks[data.type] then
+            local success, result = pcall(function()
+                return self.Callbacks[data.type](data)
+            end)
+
+            if success and result == nil then
+                return nil
+            end
+
+            if not success then
+                return self:FormatResponse(result, data.id, true)
+            end
+
+            if self.RawCallbacks and self.RawCallbacks[data.type] then
+                return {
+                    output = tostring(result),
+                    success = true,
+                    id = data.id
+                }
+            end
+
+            return self:FormatResponse(result, data.id, false)
+        end
+        return nil
+    end
+    
+    function BaseBridge:FormatResponse(message, id, isError)
+        if isError then
+            return {
+                error = tostring(message),
+                success = false,
+                id = id
+            }
+        end
+        
+        local output = SanitizeForOutput(message)
+        if typeof(output) ~= "table" then
+            output = { output }
+        end
+    
+        return {
+            output = LuaEncode(output, {
+                Prettify = false
+            }),
+            success = true,
+            id = id
+        }
+    end
+    
+    function BaseBridge:IsAlive()
+        local success, result = pcall(function()
+            local response
+            local thread = task.spawn(function()
+                local success, data = pcall(request, {
+                    Url = "http://" .. BridgeURL,
+                    Method = "GET"
+                })
+
+                if success then
+                    response = data
+                end
+            end)
+
+            local start = os.clock()
+            repeat task.wait(0.05) until response ~= nil or os.clock() - start > 5
+
+            if response == nil then
+                task.cancel(thread)
+                return false
+            end
+    
+            -- 426 = Upgrade Required (WebSocket), 200 = HTTP mode
+            if response.StatusCode == 426 or response.StatusCode == 200 then
+                return true
+            end
+    
+            return false
+        end)
+    
+        if not success then
+            return false
+        end
+    
+        return result
+    end
+end
+
+local function WaitForServer(bridge)
+    local retryDelay = 0.5
+    local maxRetryDelay = 5
+    local maxAttempts = 10
+    local attempts = 0
+
+    while not bridge:IsAlive() do
+        attempts += 1
+        if attempts >= maxAttempts then
+            error("Failed to connect to bridge server after " .. maxAttempts .. " attempts")
+        end
+        task.wait(retryDelay)
+        retryDelay = math.min(retryDelay * 1.5, maxRetryDelay)
+    end
+end
+
+--// WebSocket Bridge \\--
+local WebSocketBridge = setmetatable({}, {__index = BaseBridge}); do
+    WebSocketBridge.__index = WebSocketBridge
+
+    function WebSocketBridge.new()
+        local self = setmetatable({}, WebSocketBridge)
+        WaitForServer(self)
+
+        --// Connect to the server with timeout \\--
+        local wsConnection = nil
+        local connectionThread = task.spawn(function()
+            local success, result = pcall(function()
+                return WebSocket.connect("ws://" .. BridgeURL)
+            end)
+            if success then
+                wsConnection = result
+            end
+        end)
+
+        local connectionStart = os.clock()
+        repeat
+            task.wait(0.05)
+        until wsConnection ~= nil or os.clock() - connectionStart > WebSocketConnectTimeout
+
+        if wsConnection == nil then
+            pcall(task.cancel, connectionThread)
+            error("WebSocket connection timed out after " .. WebSocketConnectTimeout .. " seconds")
+        end
+
+        self.WebSocket = wsConnection
+        self.Connected = true
+        self.Callbacks = {}
+        self.ClientId = nil
+        self.Transport = "ws"
+        self.ConnectedAt = os.clock()
+        self.LastReceivedAt = os.clock()
+        self.HeartbeatSupported = false
+
+        --// On Message \\--
+        self.MessageConnection = self.WebSocket.OnMessage:Connect(function(message)
+            self.LastReceivedAt = os.clock()
+
+            local decodedOk, data = pcall(HttpService.JSONDecode, HttpService, message)
+            if not decodedOk or type(data) ~= "table" then
+                return
+            end
+
+            if data.type == "registered" then
+                self.ClientId = data.clientId
+                return
+            end
+
+            if data.type == "pong" then
+                self.HeartbeatSupported = true
+                return
+            end
+
+            task.spawn(function()
+                local response = self:HandleMessage(data)
+                if response then
+                    self:Send(response)
+                end
+            end)
+        end)
+
+        --// On Close \\--
+        self.CloseConnection = self.WebSocket.OnClose:Connect(function()
+            self.Connected = false
+        end)
+
+        --// Send registration \\--
+        if not self:Send(GetRegistrationInfo()) then
+            self:Close()
+            error("Failed to send WebSocket registration.")
+        end
+
+        local registerStart = os.clock()
+        repeat
+            task.wait(0.05)
+        until (
+            self.ClientId ~= nil or
+            not self.Connected or
+            os.clock() - registerStart > WebSocketRegisterTimeout
+        )
+
+        if self.ClientId == nil then
+            self:Close()
+            error("WebSocket registration was not acknowledged.")
+        end
+
+        --// Heartbeat \\--
+        self.HeartbeatThread = task.spawn(function()
+            local consecutiveFailures = 0
+            while self.Connected do
+                task.wait(WebSocketPingInterval)
+                if not self.Connected then
+                    break
+                end
+
+                if not self:Send({ type = "ping" }) then
+                    self.Connected = false
+                    break
+                end
+
+                if self.HeartbeatSupported then
+                    if os.clock() - self.LastReceivedAt > WebSocketStaleTimeout then
+                        self.Connected = false
+                        break
+                    end
+                elseif os.clock() - self.LastReceivedAt > WebSocketStaleTimeout then
+                    if self:IsAlive() then
+                        consecutiveFailures = 0
+                    else
+                        consecutiveFailures += 1
+                        if consecutiveFailures >= 3 then
+                            self.Connected = false
+                            break
+                        end
+                    end
+                end
+            end
+        end)
+
+        return self
+    end
+
+    function WebSocketBridge:Send(payload)
+        if not self.Connected then
+            return false
+        end
+
+        local encodedOk, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
+        if not encodedOk then
+            return false
+        end
+
+        local sentOk = pcall(function()
+            self.WebSocket:Send(encoded)
+        end)
+        if not sentOk then
+            self.Connected = false
+        end
+
+        return sentOk
+    end
+
+    function WebSocketBridge:Close()
+        self.Connected = false
+
+        if self.HeartbeatThread and coroutine.running() ~= self.HeartbeatThread then
+            pcall(task.cancel, self.HeartbeatThread)
+        end
+
+        if self.MessageConnection then
+            pcall(function()
+                self.MessageConnection:Disconnect()
+            end)
+        end
+
+        if self.CloseConnection then
+            pcall(function()
+                self.CloseConnection:Disconnect()
+            end)
+        end
+
+        pcall(function()
+            self.WebSocket:Close()
+        end)
+    end
+
+    function WebSocketBridge:WaitForDisconnect()
+        while self.Connected do
+            task.wait(0.1)
+        end
+        self:Close()
+    end
+end
+
+--// HTTP Polling Bridge \\--
+local HTTPBridge = setmetatable({}, {__index = BaseBridge}); do
+    HTTPBridge.__index = HTTPBridge
+    
+    function HTTPBridge.new()
+        local self = setmetatable({}, HTTPBridge)
+        WaitForServer(self)
+
+        self.Connected = true
+        self.Callbacks = {}
+        self.PollInterval = 0.1
+        self.ClientId = nil
+        self.Transport = "http"
+
+        if not self:Register() then
+            self.Connected = false
+            error("Failed to register with the bridge server over HTTP.")
+        end
+
+        --// Start polling thread \\--
+        self.PollThread = task.spawn(function()
+            local consecutiveFailures = 0
+
+            while self.Connected do
+                local gotCommands = false
+                local success, statusCode = pcall(function()
+                    local response = request({
+                        Url = "http://" .. BridgeURL .. "/poll?clientId=" .. HttpService:UrlEncode(self.ClientId),
+                        Method = "GET"
+                    })
+
+                    if response.StatusCode ~= 204 and response.StatusCode ~= 200 then
+                        return response.StatusCode
+                    end
+
+                    if response.Body and response.Body ~= "" then
+                        local data = HttpService:JSONDecode(response.Body)
+                        local commands = {}
+                        if typeof(data) == "table" and data.type == nil and #data > 0 then
+                            commands = data
+                        elseif typeof(data) == "table" and data.type ~= nil then
+                            commands = { data }
+                        end
+
+                        for _, command in ipairs(commands) do
+                            gotCommands = true
+                            task.spawn(function()
+                                local result = self:HandleMessage(command)
+                                if result == nil then
+                                    return
+                                end
+
+                                self:Respond(result)
+                            end)
+                        end
+                    end
+
+                    return response.StatusCode
+                end)
+
+                if success and (statusCode == 200 or statusCode == 204) then
+                    consecutiveFailures = 0
+                elseif success and statusCode == 404 then
+                    self.Connected = false
+                    break
+                else
+                    consecutiveFailures += 1
+                    if consecutiveFailures >= HttpMaxPollFailures then
+                        self.Connected = false
+                        break
+                    end
+
+                    task.wait(math.min(0.25 * 2 ^ consecutiveFailures, 4))
+                end
+
+                if self.RetryWebSocketAt and os.clock() >= self.RetryWebSocketAt then
+                    self.Connected = false
+                    break
+                end
+
+                if not gotCommands then
+                    task.wait(self.PollInterval)
+                end
+            end
+        end)
+
+        return self
+    end
+
+    function HTTPBridge:Register()
+        local ok, clientId = pcall(function()
+            local regResponse = request({
+                Url = "http://" .. BridgeURL .. "/register",
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode(GetRegistrationInfo()),
+            })
+            if regResponse.StatusCode ~= 200 or not regResponse.Body then
+                return nil
+            end
+
+            local regData = HttpService:JSONDecode(regResponse.Body)
+            if type(regData) ~= "table" or type(regData.clientId) ~= "string" then
+                return nil
+            end
+
+            return regData.clientId
+        end)
+
+        if not ok or clientId == nil then
+            return false
+        end
+
+        self.ClientId = clientId
+        return true
+    end
+
+    function HTTPBridge:Respond(result)
+        local body = HttpService:JSONEncode(result)
+
+        for attempt = 1, 3 do
+            local ok, response = pcall(request, {
+                Url = "http://" .. BridgeURL .. "/respond",
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = body,
+            })
+            if ok and type(response) == "table" and response.StatusCode == 200 then
+                return true
+            end
+
+            task.wait(0.25 * attempt)
+        end
+
+        return false
+    end
+
+    function HTTPBridge:WaitForDisconnect()
+        while self.Connected do
+            task.wait(0.1)
+        end
+    end
+end
+
+--// Create Bridge \\--
 local function CanUseWebSocket()
-return e and os.clock()>=q.httpOnlyUntil
+    return WebSocketAvailable and os.clock() >= TransportState.httpOnlyUntil
 end
 
 local function RecordWebSocketFailure()
-q.webSocketFailures+=1
+    TransportState.webSocketFailures += 1
 
-if q.webSocketFailures>=n then
-q.webSocketFailures=0
-q.httpOnlyUntil=os.clock()+o
-end
-end
-
-local function RecordBridgeEnded(u)
-if u.Transport~="ws"then
-return
+    if TransportState.webSocketFailures >= WebSocketMaxFailures then
+        TransportState.webSocketFailures = 0
+        TransportState.httpOnlyUntil = os.clock() + WebSocketRetryAfterSeconds
+    end
 end
 
-if os.clock()-u.ConnectedAt<m then
-RecordWebSocketFailure()
-else
-q.webSocketFailures=0
-end
+local function RecordBridgeEnded(bridge)
+    if bridge.Transport ~= "ws" then
+        return
+    end
+
+    if os.clock() - bridge.ConnectedAt < WebSocketShortSessionSeconds then
+        RecordWebSocketFailure()
+    else
+        TransportState.webSocketFailures = 0
+    end
 end
 
 local function CreateBridge()
-if CanUseWebSocket()then
-local u,v=pcall(s.new)
-if u then
-return v
+    if CanUseWebSocket() then
+        local success, bridge = pcall(WebSocketBridge.new)
+        if success then
+            return bridge
+        end
+
+        RecordWebSocketFailure()
+    end
+
+    local bridge = HTTPBridge.new()
+    if WebSocketAvailable then
+        bridge.RetryWebSocketAt = math.max(TransportState.httpOnlyUntil, os.clock() + 60)
+    end
+
+    return bridge
 end
 
-RecordWebSocketFailure()
-end
-
-local u=t.new()
-if e then
-u.RetryWebSocketAt=math.max(q.httpOnlyUntil,os.clock()+60)
-end
-
-return u
-end
-
-return{
-CreateBridge=CreateBridge,
-RecordBridgeEnded=RecordBridgeEnded,
+return {
+    CreateBridge = CreateBridge,
+    RecordBridgeEnded = RecordBridgeEnded,
 }
-end end function a.a():typeof(__modImpl())local b=a.cache.a if not b then b={c=__modImpl()}a.cache.a=b end return b.c end end do local function __modImpl()
-
-local b={}
-b.__index=b
-
-function b.new(c)
-local d=setmetatable(c,b)
-d.Queue={}
-d.QueueHead=1
-d.QueueTail=0
-d.ActiveWorkers=0
-d.ManagerGeneration=0
-d.IsDestroyed=false
-d.TaskLibrary=c.TaskLibrary or task
-d:Reset()
-return d
 end
 
-function b.QueueOperation(c,...)
-if c.IsDestroyed then return end
-c.QueueTail+=1
-c.Queue[c.QueueTail]=table.pack(...)
-c:DrainQueue()
+        end
+        function __MCP_CONNECTOR_MODULES.m1()
+            local v = __MCP_CONNECTOR_MODULES.cache.m1
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m1 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/utils/worker.luau
+    do
+        local function __modImpl()
+local WorkerPool = {}
+WorkerPool.__index = WorkerPool
+
+function WorkerPool.new(options)
+    local self = setmetatable(options, WorkerPool)
+    self.Queue = {}
+    self.QueueHead = 1
+    self.QueueTail = 0
+    self.ActiveWorkers = 0
+    self.ManagerGeneration = 0
+    self.IsDestroyed = false
+    self.TaskLibrary = options.TaskLibrary or task
+    self:Reset()
+    return self
 end
 
-function b.DrainQueue(c,d)
-if c.IsDestroyed then return end
-if d~=nil and c.ManagerGeneration~=d then return end
-
-local e=c.ManagerGeneration
-while c.ActiveWorkers<c.MaxConcurrent and c.QueueHead<=c.QueueTail do
-local f=c.Queue[c.QueueHead]
-c.Queue[c.QueueHead]=nil
-c.QueueHead+=1
-if not f then continue end
-
-c.ActiveWorkers+=1
-c.TaskLibrary.defer(function()
-local g=f
-while g do
-if not c.IsDestroyed and c.ManagerGeneration==e then
-local h,i=pcall(
-c.MainCallback,
-table.unpack(g,1,g.n)
-)
-if not h then
-if c.OnError then
-pcall(
-c.OnError,
-i,
-table.unpack(g,1,g.n)
-)
-end
-end
+function WorkerPool:QueueOperation(...)
+    if self.IsDestroyed then return end
+    self.QueueTail += 1
+    self.Queue[self.QueueTail] = table.pack(...)
+    self:DrainQueue()
 end
 
-if c.IsDestroyed or c.ManagerGeneration~=e or c.ActiveWorkers>c.MaxConcurrent then
-break
+function WorkerPool:DrainQueue(expectedGeneration)
+    if self.IsDestroyed then return end
+    if expectedGeneration ~= nil and self.ManagerGeneration ~= expectedGeneration then return end
+
+    local managerGeneration = self.ManagerGeneration
+    while self.ActiveWorkers < self.MaxConcurrent and self.QueueHead <= self.QueueTail do
+        local taskData = self.Queue[self.QueueHead]
+        self.Queue[self.QueueHead] = nil
+        self.QueueHead += 1
+        if not taskData then continue end
+
+        self.ActiveWorkers += 1
+        self.TaskLibrary.defer(function()
+            local currentTask = taskData
+            while currentTask do
+                if not self.IsDestroyed and self.ManagerGeneration == managerGeneration then
+                    local callbackOk, callbackError = pcall(
+                        self.MainCallback,
+                        table.unpack(currentTask, 1, currentTask.n)
+                    )
+                    if not callbackOk then
+                        if self.OnError then
+                            pcall(
+                                self.OnError,
+                                callbackError,
+                                table.unpack(currentTask, 1, currentTask.n)
+                            )
+                        end
+                    end
+                end
+
+                if self.IsDestroyed or self.ManagerGeneration ~= managerGeneration or self.ActiveWorkers > self.MaxConcurrent then
+                    break
+                end
+
+                if self.QueueHead <= self.QueueTail then
+                    currentTask = self.Queue[self.QueueHead]
+                    self.Queue[self.QueueHead] = nil
+                    self.QueueHead += 1
+                else
+                    currentTask = nil
+                end
+            end
+
+            -- Reset invalidates queued work but active callbacks retain their
+            -- capacity slot until they actually finish.
+            self.ActiveWorkers = math.max(0, self.ActiveWorkers - 1)
+            self:DrainQueue()
+        end)
+    end
 end
 
-if c.QueueHead<=c.QueueTail then
-g=c.Queue[c.QueueHead]
-c.Queue[c.QueueHead]=nil
-c.QueueHead+=1
-else
-g=nil
-end
-end
-
-
-
-c.ActiveWorkers=math.max(0,c.ActiveWorkers-1)
-c:DrainQueue()
-end)
-end
+function WorkerPool:Reset()
+    if self.IsDestroyed then return end
+    self.Queue = {}
+    self.QueueHead = 1
+    self.QueueTail = 0
+    self.ManagerGeneration += 1
+    self:DrainQueue()
 end
 
-function b.Reset(c)
-if c.IsDestroyed then return end
-c.Queue={}
-c.QueueHead=1
-c.QueueTail=0
-c.ManagerGeneration+=1
-c:DrainQueue()
+function WorkerPool:SetMaxConcurrent(maxConcurrent)
+    self.MaxConcurrent = math.max(1, math.floor(tonumber(maxConcurrent) or 1))
+    self:DrainQueue()
 end
 
-function b.SetMaxConcurrent(c,d)
-c.MaxConcurrent=math.max(1,math.floor(tonumber(d)or 1))
-c:DrainQueue()
+function WorkerPool:Destroy()
+    if self.IsDestroyed then return end
+    self.IsDestroyed = true
+    table.clear(self.Queue)
+    self.QueueHead = 1
+    self.QueueTail = 0
 end
 
-function b.Destroy(c)
-if c.IsDestroyed then return end
-c.IsDestroyed=true
-table.clear(c.Queue)
-c.QueueHead=1
-c.QueueTail=0
-end
+WorkerPool.Stop = WorkerPool.Destroy
 
-b.Stop=b.Destroy
+return WorkerPool
 
-return b end function a.b():typeof(__modImpl())local b=a.cache.b if not b then b={c=__modImpl()}a.cache.b=b end return b.c end end do local function __modImpl()
+        end
+        function __MCP_CONNECTOR_MODULES.m2()
+            local v = __MCP_CONNECTOR_MODULES.cache.m2
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m2 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/state.luau
+    do
+        local function __modImpl()
+local ScriptMappingState = {}
+ScriptMappingState.__index = ScriptMappingState
 
-local b={}
-b.__index=b
-
-local c={
-mapped=true,
-failed=true,
+local TERMINAL_STATES = {
+    mapped = true,
+    failed = true,
 }
 
-local d={
-queued={mapping=true,deferred=true,awaiting_upload=true,failed=true,removed=true},
-mapping={queued=true,deferred=true,awaiting_upload=true,failed=true,removed=true},
-deferred={queued=true,awaiting_upload=true,failed=true,removed=true},
-awaiting_upload={mapped=true,failed=true,removed=true},
-mapped={removed=true},
-failed={queued=true,removed=true},
-removed={},
+local ALLOWED_TRANSITIONS = {
+    queued = { mapping = true, deferred = true, awaiting_upload = true, failed = true, removed = true },
+    mapping = { queued = true, deferred = true, awaiting_upload = true, failed = true, removed = true },
+    deferred = { queued = true, awaiting_upload = true, failed = true, removed = true },
+    awaiting_upload = { mapped = true, failed = true, removed = true },
+    mapped = { removed = true },
+    failed = { queued = true, removed = true },
+    removed = {},
 }
 
-function b.new()
-return setmetatable({
-jobs={},
-instances=setmetatable({},{__mode="v"}),
-total=0,
-processed=0,
-skipped=0,
-disabled=false,
-statusDirty=false,
-clientId=nil,
-workers=nil,
-configuredWorkers=0,
-currentWorkers=0,
-successesSinceWorkerAdjustment=0,
-descendantConnection=nil,
-initialScanRunning=false,
-initialScanFinished=false,
-generation=0,
-session=nil,
-stateVersion=0,
-upload={
-queue={},
-head=1,
-tail=0,
-bytes=0,
-thread=nil,
-},
-bridge=nil,
-sourceCacheByHash={},
-sourceCacheCheckedByHash={},
-scriptHashByDebugId={},
-},b)
+function ScriptMappingState.new()
+    return setmetatable({
+        jobs = {},
+        instances = setmetatable({}, { __mode = "v" }),
+        total = 0,
+        processed = 0,
+        skipped = 0,
+        disabled = false,
+        statusDirty = false,
+        clientId = nil,
+        workers = nil,
+        configuredWorkers = 0,
+        currentWorkers = 0,
+        successesSinceWorkerAdjustment = 0,
+        descendantConnection = nil,
+        initialScanRunning = false,
+        initialScanFinished = false,
+        generation = 0,
+        session = nil,
+        stateVersion = 0,
+        upload = {
+            queue = {},
+            head = 1,
+            tail = 0,
+            bytes = 0,
+            thread = nil,
+        },
+        bridge = nil,
+        sourceCacheByHash = {},
+        sourceCacheCheckedByHash = {},
+        scriptHashByDebugId = {},
+    }, ScriptMappingState)
 end
 
-function b.IsActiveSession(e,f,g,h)
-return(
-e.session==f and
-e.generation==g and
-e.clientId==h
-)
+function ScriptMappingState:IsActiveSession(session, generation, clientId)
+    return (
+        self.session == session and
+        self.generation == generation and
+        self.clientId == clientId
+    )
 end
 
-function b.IsFinished(e,f)
-local g=f==nil and e.processed or f
-return e.disabled or(
-e.initialScanFinished and
-g>=e.total
-)
+function ScriptMappingState:IsFinished(processedOverride)
+    local processed = processedOverride == nil and self.processed or processedOverride
+    return self.disabled or (
+        self.initialScanFinished and
+        processed >= self.total
+    )
 end
 
-function b.Reset(e,f,g)
-e.generation+=1
-e.session=g
-e.stateVersion=0
-e.currentWorkers=e.configuredWorkers
-e.successesSinceWorkerAdjustment=0
-e.jobs={}
-e.instances=setmetatable({},{__mode="v"})
-e.total=0
-e.processed=0
-e.skipped=0
-e.statusDirty=true
-e.disabled=false
-e.clientId=f
-e.scriptHashByDebugId={}
-e.sourceCacheByHash={}
-e.sourceCacheCheckedByHash={}
-e.initialScanRunning=false
-e.initialScanFinished=false
+function ScriptMappingState:Reset(clientId, session)
+    self.generation += 1
+    self.session = session
+    self.stateVersion = 0
+    self.currentWorkers = self.configuredWorkers
+    self.successesSinceWorkerAdjustment = 0
+    self.jobs = {}
+    self.instances = setmetatable({}, { __mode = "v" })
+    self.total = 0
+    self.processed = 0
+    self.skipped = 0
+    self.statusDirty = true
+    self.disabled = false
+    self.clientId = clientId
+    self.scriptHashByDebugId = {}
+    self.sourceCacheByHash = {}
+    self.sourceCacheCheckedByHash = {}
+    self.initialScanRunning = false
+    self.initialScanFinished = false
 end
 
-function b.EnsureJob(e,f)
-local g=e.jobs[f]
-if g then return g,false end
+function ScriptMappingState:EnsureJob(debugId)
+    local job = self.jobs[debugId]
+    if job then return job, false end
 
-g={debugId=f,generation=e.generation}
-e.jobs[f]=g
-e.total+=1
-e.stateVersion+=1
-e.statusDirty=true
-return g,true
+    job = { debugId = debugId, generation = self.generation }
+    self.jobs[debugId] = job
+    self.total += 1
+    self.stateVersion += 1
+    self.statusDirty = true
+    return job, true
 end
 
-function b.TrackJob(e,f)
-local g=e.jobs[f]
-if g and g.state~="failed"then return nil end
+function ScriptMappingState:TrackJob(debugId)
+    local job = self.jobs[debugId]
+    if job and job.state ~= "failed" then return nil end
 
-if not g then
-g=e:EnsureJob(f)
-else
-g.generation=e.generation
-end
-g.mappingAttempts=0
-e:SetJobState(g,"queued")
-return g
-end
-
-function b.TryStartMapping(e,f)
-if e.jobs[f.debugId]~=f or f.generation~=e.generation then return false end
-if f.state~="queued"then return false end
-e:SetJobState(f,"mapping")
-return true
+    if not job then
+        job = self:EnsureJob(debugId)
+    else
+        job.generation = self.generation
+    end
+    job.mappingAttempts = 0
+    self:SetJobState(job, "queued")
+    return job
 end
 
-function b.CanDeferScanJob(e,f,g)
-return(
-f~=nil and
-f.generation==g and
-g==e.generation and
-f.state=="queued"
-)
+function ScriptMappingState:TryStartMapping(job)
+    if self.jobs[job.debugId] ~= job or job.generation ~= self.generation then return false end
+    if job.state ~= "queued" then return false end
+    self:SetJobState(job, "mapping")
+    return true
 end
 
-function b.SetJobState(e,f,g)
-local h=f.state
-if h==g then return false end
-if h~=nil and not d[h][g]then
-error("Invalid script mapping transition: "..tostring(h).." -> "..tostring(g))
+function ScriptMappingState:CanDeferScanJob(job, generation)
+    return (
+        job ~= nil and
+        job.generation == generation and
+        generation == self.generation and
+        job.state == "queued"
+    )
 end
 
-if h=="mapped"then
-e.processed=math.max(0,e.processed-1)
-elseif h=="failed"then
-e.processed=math.max(0,e.processed-1)
-e.skipped=math.max(0,e.skipped-1)
+function ScriptMappingState:SetJobState(job, nextState)
+    local previousState = job.state
+    if previousState == nextState then return false end
+    if previousState ~= nil and not ALLOWED_TRANSITIONS[previousState][nextState] then
+        error("Invalid script mapping transition: " .. tostring(previousState) .. " -> " .. tostring(nextState))
+    end
+
+    if previousState == "mapped" then
+        self.processed = math.max(0, self.processed - 1)
+    elseif previousState == "failed" then
+        self.processed = math.max(0, self.processed - 1)
+        self.skipped = math.max(0, self.skipped - 1)
+    end
+
+    if nextState == "mapped" then
+        self.processed += 1
+    elseif nextState == "failed" then
+        self.processed += 1
+        self.skipped += 1
+    elseif nextState == "removed" then
+        self.total = math.max(0, self.total - 1)
+    end
+
+    job.state = nextState
+    if TERMINAL_STATES[previousState] or TERMINAL_STATES[nextState] or nextState == "removed" then
+        self.stateVersion += 1
+        self.statusDirty = true
+    end
+    return true
 end
 
-if g=="mapped"then
-e.processed+=1
-elseif g=="failed"then
-e.processed+=1
-e.skipped+=1
-elseif g=="removed"then
-e.total=math.max(0,e.total-1)
+return ScriptMappingState
+
+        end
+        function __MCP_CONNECTOR_MODULES.m3()
+            local v = __MCP_CONNECTOR_MODULES.cache.m3
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m3 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/upload-session.luau
+    do
+        local function __modImpl()
+local UploadSession = {}
+UploadSession.__index = UploadSession
+local lastStartedAt = 0
+
+function UploadSession.new(id, startedAt, generation)
+    local candidate = math.max(0, math.floor(tonumber(startedAt) or 0))
+    local orderedStartedAt = math.max(candidate, lastStartedAt + 1)
+    lastStartedAt = orderedStartedAt
+    return setmetatable({
+        id = id,
+        startedAt = orderedStartedAt,
+        generation = generation,
+        revision = 0,
+        started = false,
+    }, UploadSession)
 end
 
-f.state=g
-if c[h]or c[g]or g=="removed"then
-e.stateVersion+=1
-e.statusDirty=true
-end
-return true
+function UploadSession:NextRevision()
+    self.revision += 1
+    return self.revision
 end
 
-return b end function a.c():typeof(__modImpl())local b=a.cache.c if not b then b={c=__modImpl()}a.cache.c=b end return b.c end end do local function __modImpl()
-
-local b={}
-b.__index=b
-local c=0
-
-function b.new(d,e,f)
-local g=math.max(0,math.floor(tonumber(e)or 0))
-local h=math.max(g,c+1)
-c=h
-return setmetatable({
-id=d,
-startedAt=h,
-generation=f,
-revision=0,
-started=false,
-},b)
+function UploadSession:MarkStarted()
+    self.started = true
 end
 
-function b.NextRevision(d)
-d.revision+=1
-return d.revision
+return UploadSession
+
+        end
+        function __MCP_CONNECTOR_MODULES.m4()
+            local v = __MCP_CONNECTOR_MODULES.cache.m4
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m4 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/decompiler/attempt-state.luau
+    do
+        local function __modImpl()
+local DecompilerAttemptState = {}
+
+function DecompilerAttemptState.CanAttemptBuiltIn(prepared, blockedBuiltinUntil, now)
+    return (
+        prepared.builtinAttempted ~= true and
+        prepared.builtinDisabled ~= true and
+        blockedBuiltinUntil <= now
+    )
 end
 
-function b.MarkStarted(d)
-d.started=true
+function DecompilerAttemptState.MarkBuiltInAttempted(prepared)
+    prepared.builtinAttempted = true
 end
 
-return b end function a.d():typeof(__modImpl())local b=a.cache.d if not b then b={c=__modImpl()}a.cache.d=b end return b.c end end do local function __modImpl()
-
-local b={}
-
-function b.CanAttemptBuiltIn(c,d,e)
-return(
-c.builtinAttempted~=true and
-c.builtinDisabled~=true and
-d<=e
-)
+function DecompilerAttemptState.DisableBuiltIn(prepared)
+    prepared.builtinAttempted = true
+    prepared.builtinDisabled = true
+    prepared.useDirectBuiltin = false
 end
 
-function b.MarkBuiltInAttempted(c)
-c.builtinAttempted=true
+return DecompilerAttemptState
+
+        end
+        function __MCP_CONNECTOR_MODULES.m5()
+            local v = __MCP_CONNECTOR_MODULES.cache.m5
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m5 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/decompiler/prepared-script.luau
+    do
+        local function __modImpl()
+local DecompilerAttemptState = __MCP_CONNECTOR_MODULES.m5()
+
+local PreparedScript = {}
+
+function PreparedScript.MaterializeServerFallback(prepared, readBytecode)
+    DecompilerAttemptState.DisableBuiltIn(prepared)
+    if type(prepared.bytecode) == "string" then
+        return true
+    end
+
+    local ok, bytecodeOrError = readBytecode()
+    if not ok then
+        return false, bytecodeOrError
+    end
+
+    prepared.bytecode = bytecodeOrError
+    return true
 end
 
-function b.DisableBuiltIn(c)
-c.builtinAttempted=true
-c.builtinDisabled=true
-c.useDirectBuiltin=false
+return PreparedScript
+
+        end
+        function __MCP_CONNECTOR_MODULES.m6()
+            local v = __MCP_CONNECTOR_MODULES.cache.m6
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m6 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/concurrency.luau
+    do
+        local function __modImpl()
+local Concurrency = {}
+Concurrency.__index = Concurrency
+
+function Concurrency.new(pipeline, configuredWorkers)
+    pipeline.configuredWorkers = configuredWorkers
+    pipeline.currentWorkers = configuredWorkers
+    return setmetatable({ pipeline = pipeline }, Concurrency)
 end
 
-return b end function a.e():typeof(__modImpl())local b=a.cache.e if not b then b={c=__modImpl()}a.cache.e=b end return b.c end end do local function __modImpl()
+function Concurrency:Reduce()
+    local pipeline = self.pipeline
+    local nextLimit = math.max(4, math.floor(pipeline.currentWorkers / 2))
+    if nextLimit >= pipeline.currentWorkers then return end
 
-local b=a.e()
-
-local c={}
-
-function c.MaterializeServerFallback(d,e)
-b.DisableBuiltIn(d)
-if type(d.bytecode)=="string"then
-return true
+    pipeline.currentWorkers = nextLimit
+    pipeline.successesSinceWorkerAdjustment = 0
+    if pipeline.workers then
+        pipeline.workers:SetMaxConcurrent(nextLimit)
+    end
 end
 
-local f,g=e()
-if not f then
-return false,g
+function Concurrency:RecordSuccess()
+    local pipeline = self.pipeline
+    if pipeline.currentWorkers >= pipeline.configuredWorkers then return end
+
+    pipeline.successesSinceWorkerAdjustment += 1
+    if pipeline.successesSinceWorkerAdjustment < 100 then return end
+
+    pipeline.successesSinceWorkerAdjustment = 0
+    pipeline.currentWorkers += 1
+    if pipeline.workers then
+        pipeline.workers:SetMaxConcurrent(pipeline.currentWorkers)
+    end
 end
 
-d.bytecode=g
-return true
+return Concurrency
+
+        end
+        function __MCP_CONNECTOR_MODULES.m7()
+            local v = __MCP_CONNECTOR_MODULES.cache.m7
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m7 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/failed-resync.luau
+    do
+        local function __modImpl()
+local FailedResync = {}
+FailedResync.__index = FailedResync
+
+function FailedResync.new(pipeline, options)
+    options = options or {}
+    return setmetatable({
+        pipeline = pipeline,
+        clock = options.Clock or os.clock,
+        taskLibrary = options.TaskLibrary or task,
+        intervalSeconds = options.IntervalSeconds or 30,
+        maxDelaySeconds = options.MaxDelaySeconds or 300,
+        batchSize = options.BatchSize or 8,
+        thread = nil,
+    }, FailedResync)
 end
 
-return c end function a.f():typeof(__modImpl())local b=a.cache.f if not b then b={c=__modImpl()}a.cache.f=b end return b.c end end do local function __modImpl()
-
-local b={}
-b.__index=b
-
-function b.new(c,d)
-c.configuredWorkers=d
-c.currentWorkers=d
-return setmetatable({pipeline=c},b)
+function FailedResync:Schedule(job)
+    local rounds = math.max(0, job.resyncRounds or 0)
+    local delaySeconds = math.min(
+        self.intervalSeconds * (2 ^ rounds),
+        self.maxDelaySeconds
+    )
+    job.nextResyncAt = self.clock() + delaySeconds
 end
 
-function b.Reduce(c)
-local d=c.pipeline
-local e=math.max(4,math.floor(d.currentWorkers/2))
-if e>=d.currentWorkers then return end
-
-d.currentWorkers=e
-d.successesSinceWorkerAdjustment=0
-if d.workers then
-d.workers:SetMaxConcurrent(e)
-end
+function FailedResync:Cancel(job)
+    job.nextResyncAt = nil
+    job.resyncRounds = nil
 end
 
-function b.RecordSuccess(c)
-local d=c.pipeline
-if d.currentWorkers>=d.configuredWorkers then return end
-
-d.successesSinceWorkerAdjustment+=1
-if d.successesSinceWorkerAdjustment<100 then return end
-
-d.successesSinceWorkerAdjustment=0
-d.currentWorkers+=1
-if d.workers then
-d.workers:SetMaxConcurrent(d.currentWorkers)
-end
+function FailedResync:Defer(job)
+    job.nextResyncAt = self.clock() + self.intervalSeconds
 end
 
-return b end function a.g():typeof(__modImpl())local b=a.cache.g if not b then b={c=__modImpl()}a.cache.g=b end return b.c end end do local function __modImpl()
+function FailedResync:GetDue(now)
+    now = now or self.clock()
+    local due = {}
+    for _, job in self.pipeline.jobs do
+        if (
+            job.generation == self.pipeline.generation and
+            job.state == "failed" and
+            type(job.nextResyncAt) == "number" and
+            job.nextResyncAt <= now
+        ) then
+            table.insert(due, job)
+        end
+    end
 
-local b={}
-b.__index=b
-
-function b.new(c,d)
-d=d or{}
-return setmetatable({
-pipeline=c,
-clock=d.Clock or os.clock,
-taskLibrary=d.TaskLibrary or task,
-intervalSeconds=d.IntervalSeconds or 30,
-maxDelaySeconds=d.MaxDelaySeconds or 300,
-batchSize=d.BatchSize or 8,
-thread=nil,
-},b)
+    table.sort(due, function(left, right)
+        if left.nextResyncAt == right.nextResyncAt then
+            return left.debugId < right.debugId
+        end
+        return left.nextResyncAt < right.nextResyncAt
+    end)
+    while #due > self.batchSize do
+        table.remove(due)
+    end
+    return due
 end
 
-function b.Schedule(c,d)
-local e=math.max(0,d.resyncRounds or 0)
-local f=math.min(
-c.intervalSeconds*(2^e),
-c.maxDelaySeconds
-)
-d.nextResyncAt=c.clock()+f
+function FailedResync:Claim(job, now)
+    now = now or self.clock()
+    if self.pipeline.jobs[job.debugId] ~= job then return false end
+    if job.generation ~= self.pipeline.generation or job.state ~= "failed" then return false end
+    if type(job.nextResyncAt) ~= "number" or job.nextResyncAt > now then return false end
+
+    job.resyncRounds = (job.resyncRounds or 0) + 1
+    job.nextResyncAt = nil
+    job.errorMessage = nil
+    return self.pipeline:TrackJob(job.debugId) == job
 end
 
-function b.Cancel(c,d)
-d.nextResyncAt=nil
-d.resyncRounds=nil
+function FailedResync:Start(onTick)
+    if self.thread then return end
+    self.thread = self.taskLibrary.spawn(function()
+        while true do
+            self.taskLibrary.wait(self.intervalSeconds)
+            pcall(onTick)
+        end
+    end)
 end
 
-function b.Defer(c,d)
-d.nextResyncAt=c.clock()+c.intervalSeconds
+function FailedResync:ProcessDue(onJob, onError)
+    for _, job in self:GetDue() do
+        local ok, errorMessage = pcall(onJob, job)
+        if not ok then
+            if onError then
+                onError(job, errorMessage)
+            else
+                self:Defer(job)
+            end
+        end
+    end
 end
 
-function b.GetDue(c,d)
-d=d or c.clock()
-local e={}
-for f,g in c.pipeline.jobs do
-if(
-g.generation==c.pipeline.generation and
-g.state=="failed"and
-type(g.nextResyncAt)=="number"and
-g.nextResyncAt<=d
-)then
-table.insert(e,g)
-end
-end
+return FailedResync
 
-table.sort(e,function(f,g)
-if f.nextResyncAt==g.nextResyncAt then
-return f.debugId<g.debugId
-end
-return f.nextResyncAt<g.nextResyncAt
-end)
-while#e>c.batchSize do
-table.remove(e)
-end
-return e
-end
+        end
+        function __MCP_CONNECTOR_MODULES.m8()
+            local v = __MCP_CONNECTOR_MODULES.cache.m8
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m8 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/job-status.luau
+    do
+        local function __modImpl()
+local JobStatus = {}
+JobStatus.__index = JobStatus
+local emitWarning = warn or print
 
-function b.Claim(c,d,e)
-e=e or c.clock()
-if c.pipeline.jobs[d.debugId]~=d then return false end
-if d.generation~=c.pipeline.generation or d.state~="failed"then return false end
-if type(d.nextResyncAt)~="number"or d.nextResyncAt>e then return false end
-
-d.resyncRounds=(d.resyncRounds or 0)+1
-d.nextResyncAt=nil
-d.errorMessage=nil
-return c.pipeline:TrackJob(d.debugId)==d
+function JobStatus.new(pipeline, failedResync)
+    return setmetatable({
+        pipeline = pipeline,
+        failedResync = failedResync,
+    }, JobStatus)
 end
 
-function b.Start(c,d)
-if c.thread then return end
-c.thread=c.taskLibrary.spawn(function()
-while true do
-c.taskLibrary.wait(c.intervalSeconds)
-pcall(d)
-end
-end)
+function JobStatus:Publish()
+    self.pipeline.statusDirty = true
 end
 
-function b.ProcessDue(c,d,e)
-for f,g in c:GetDue()do
-local h,i=pcall(d,g)
-if not h then
-if e then
-e(g,i)
-else
-c:Defer(g)
-end
-end
-end
-end
+function JobStatus:MarkMapped(debugId, shouldPublish)
+    local pipeline = self.pipeline
+    local job = pipeline.jobs[debugId]
+    if job and (job.state == "mapped" or job.state == "failed" or job.state == "removed") then
+        return false
+    end
 
-return b end function a.h():typeof(__modImpl())local b=a.cache.h if not b then b={c=__modImpl()}a.cache.h=b end return b.c end end do local function __modImpl()
+    if not job then
+        job = pipeline:EnsureJob(debugId)
+    end
 
-local b={}
-b.__index=b
-
-
-function b.new(c,d)
-return setmetatable({
-pipeline=c,
-failedResync=d,
-},b)
+    pipeline:SetJobState(job, "mapped")
+    if self.failedResync then self.failedResync:Cancel(job) end
+    job.prepared = nil
+    job.script = nil
+    if shouldPublish ~= false then self:Publish() end
+    return true
 end
 
-function b.Publish(c)
-c.pipeline.statusDirty=true
+function JobStatus:MarkFailed(debugId, errorMessage, shouldPublish)
+    local pipeline = self.pipeline
+    local job = pipeline.jobs[debugId]
+    if job and (job.state == "mapped" or job.state == "failed" or job.state == "removed") then
+        return false
+    end
+
+    if not job then
+        job = pipeline:EnsureJob(debugId)
+    end
+
+    pipeline:SetJobState(job, "failed")
+    if self.failedResync then self.failedResync:Schedule(job) end
+    job.errorMessage = tostring(errorMessage or "unknown error")
+    job.prepared = nil
+    job.script = nil
+    -- emitWarning("[Roblox Executor MCP] Script mapping skipped " .. tostring(debugId) .. ": " .. tostring(errorMessage or "unknown error"))
+    if shouldPublish ~= false then self:Publish() end
+    return true
 end
 
-function b.MarkMapped(c,d,e)
-local f=c.pipeline
-local g=f.jobs[d]
-if g and(g.state=="mapped"or g.state=="failed"or g.state=="removed")then
-return false
+return JobStatus
+
+        end
+        function __MCP_CONNECTOR_MODULES.m9()
+            local v = __MCP_CONNECTOR_MODULES.cache.m9
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m9 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/upload-client.luau
+    do
+        local function __modImpl()
+return function(dependencies)
+local ScriptMappingPipeline = dependencies.ScriptMappingPipeline
+local HttpService = dependencies.HttpService
+local BridgeURL = dependencies.BridgeURL
+local JobStatus = dependencies.JobStatus
+local UploadBatchMax = 64
+local UploadBatchMaxBytes = 8 * 1024 * 1024
+local UploadFlushInterval = 0.5
+local UploadMaxAttempts = 5
+local UploadRetryMaxSeconds = 8
+
+local function IsScriptMappingTransportReady(clientId)
+    return (
+        ScriptMappingPipeline.bridge ~= nil and
+        ScriptMappingPipeline.bridge.Connected == true and
+        ScriptMappingPipeline.bridge.ClientId ~= nil and
+        ScriptMappingPipeline.bridge.ClientId == clientId
+    )
 end
 
-if not g then
-g=f:EnsureJob(d)
+local function UploadScriptSourceBatch(clientId, items)
+    if not clientId then return false end
+    if not IsScriptMappingTransportReady(clientId) then return false end
+    local generation = ScriptMappingPipeline.generation
+    local session = ScriptMappingPipeline.session
+    if not session then return false end
+
+    local scripts = {}
+    local removedScriptIds = {}
+    for _, item in items or {} do
+        if item.kind == "remove" then
+            table.insert(removedScriptIds, item.debugId)
+        else
+            table.insert(scripts, {
+                debugId = item.debugId,
+                path = item.path,
+                source = item.source,
+                scriptHash = item.scriptHash,
+            })
+        end
+    end
+
+    local scriptCount = #scripts
+    local projectedProcessedSources = math.min(ScriptMappingPipeline.total, ScriptMappingPipeline.processed + scriptCount)
+    local projectedFinished = ScriptMappingPipeline:IsFinished(projectedProcessedSources)
+    local revision = session:NextRevision()
+
+    local ok, response = pcall(request, {
+        Url = "http://" .. BridgeURL .. "/script-sources",
+        Method = "POST",
+        Headers = {
+            ["Content-Type"] = "application/json"
+        },
+        Body = HttpService:JSONEncode({
+            clientId = clientId,
+            scripts = scripts,
+            removedScriptIds = removedScriptIds,
+            hasFinishedMapping = projectedFinished,
+            sourcesToMap = ScriptMappingPipeline.total,
+            processedSources = projectedProcessedSources,
+            skippedSources = ScriptMappingPipeline.skipped,
+            mappingSessionId = session.id,
+            mappingSessionStartedAt = session.startedAt,
+            mappingRevision = revision,
+            beginMappingSession = not session.started,
+        })
+    })
+
+    if not ok or not response or response.StatusCode ~= 200 then return false, revision end
+
+    if (
+        not ScriptMappingPipeline:IsActiveSession(session, generation, clientId)
+    ) then
+        return false, revision, "stale_session"
+    end
+
+    local acceptedRevision = revision
+    if type(response.Body) == "string" and response.Body ~= "" then
+        local decodedOk, decoded = pcall(function()
+            return HttpService:JSONDecode(response.Body)
+        end)
+        if decodedOk and type(decoded) == "table" and type(decoded.acceptedMappingRevision) == "number" then
+            acceptedRevision = decoded.acceptedMappingRevision
+        end
+    end
+    if acceptedRevision ~= revision then return false, revision end
+
+    session:MarkStarted()
+    return true, revision
 end
 
-f:SetJobState(g,"mapped")
-if c.failedResync then c.failedResync:Cancel(g)end
-g.prepared=nil
-g.script=nil
-if e~=false then c:Publish()end
-return true
-end
-
-function b.MarkFailed(c,d,e,f)
-local g=c.pipeline
-local h=g.jobs[d]
-if h and(h.state=="mapped"or h.state=="failed"or h.state=="removed")then
-return false
-end
-
-if not h then
-h=g:EnsureJob(d)
-end
-
-g:SetJobState(h,"failed")
-if c.failedResync then c.failedResync:Schedule(h)end
-h.errorMessage=tostring(e or"unknown error")
-h.prepared=nil
-h.script=nil
-
-if f~=false then c:Publish()end
-return true
-end
-
-return b end function a.i():typeof(__modImpl())local b=a.cache.i if not b then b={c=__modImpl()}a.cache.i=b end return b.c end end do local function __modImpl()
-
-return function(b)
-local c=b.ScriptMappingPipeline
-local d=b.HttpService
-local e=b.BridgeURL
-local f=b.JobStatus
-local g=64
-local h=8388608
-local i=0.5
-local j=5
-local k=8
-
-local function IsScriptMappingTransportReady(l)
-return(
-c.bridge~=nil and
-c.bridge.Connected==true and
-c.bridge.ClientId~=nil and
-c.bridge.ClientId==l
-)
-end
-
-local function UploadScriptSourceBatch(l,m)
-if not l then return false end
-if not IsScriptMappingTransportReady(l)then return false end
-local n=c.generation
-local o=c.session
-if not o then return false end
-
-local p={}
-local q={}
-for r,s in m or{}do
-if s.kind=="remove"then
-table.insert(q,s.debugId)
-else
-table.insert(p,{
-debugId=s.debugId,
-path=s.path,
-source=s.source,
-scriptHash=s.scriptHash,
-})
-end
-end
-
-local r=#p
-local s=math.min(c.total,c.processed+r)
-local t=c:IsFinished(s)
-local u=o:NextRevision()
-
-local v,w=pcall(request,{
-Url="http://"..e.."/script-sources",
-Method="POST",
-Headers={
-["Content-Type"]="application/json"
-},
-Body=d:JSONEncode{
-clientId=l,
-scripts=p,
-removedScriptIds=q,
-hasFinishedMapping=t,
-sourcesToMap=c.total,
-processedSources=s,
-skippedSources=c.skipped,
-mappingSessionId=o.id,
-mappingSessionStartedAt=o.startedAt,
-mappingRevision=u,
-beginMappingSession=not o.started,
-}
-})
-
-if not v or not w or w.StatusCode~=200 then return false,u end
-
-if(
-not c:IsActiveSession(o,n,l)
-)then
-return false,u,"stale_session"
-end
-
-local x=u
-if type(w.Body)=="string"and w.Body~=""then
-local y,z=pcall(function()
-return d:JSONDecode(w.Body)
-end)
-if y and type(z)=="table"and type(z.acceptedMappingRevision)=="number"then
-x=z.acceptedMappingRevision
-end
-end
-if x~=u then return false,u end
-
-o:MarkStarted()
-return true,u
-end
-
-local function EnqueueScriptSourceUpload(l)
-l.queuedBytes=if type(l.source)=="string"then#l.source else 0
-c.upload.tail+=1
-c.upload.queue[c.upload.tail]=l
-c.upload.bytes+=l.queuedBytes
+local function EnqueueScriptSourceUpload(item)
+    item.queuedBytes = if type(item.source) == "string" then #item.source else 0
+    ScriptMappingPipeline.upload.tail += 1
+    ScriptMappingPipeline.upload.queue[ScriptMappingPipeline.upload.tail] = item
+    ScriptMappingPipeline.upload.bytes += item.queuedBytes
 end
 
 local function DequeueScriptSourceUpload()
-if c.upload.head>c.upload.tail then return nil end
-local l=c.upload.queue[c.upload.head]
-c.upload.queue[c.upload.head]=nil
-c.upload.head+=1
-if l then c.upload.bytes=math.max(0,c.upload.bytes-(l.queuedBytes or 0))end
-return l
+    if ScriptMappingPipeline.upload.head > ScriptMappingPipeline.upload.tail then return nil end
+    local item = ScriptMappingPipeline.upload.queue[ScriptMappingPipeline.upload.head]
+    ScriptMappingPipeline.upload.queue[ScriptMappingPipeline.upload.head] = nil
+    ScriptMappingPipeline.upload.head += 1
+    if item then ScriptMappingPipeline.upload.bytes = math.max(0, ScriptMappingPipeline.upload.bytes - (item.queuedBytes or 0)) end
+    return item
 end
 
 local function ResetScriptSourceUploadQueue()
-c.upload.queue={}
-c.upload.head=1
-c.upload.tail=0
-c.upload.bytes=0
+    ScriptMappingPipeline.upload.queue = {}
+    ScriptMappingPipeline.upload.head = 1
+    ScriptMappingPipeline.upload.tail = 0
+    ScriptMappingPipeline.upload.bytes = 0
 end
 
 local function StartUploadQueue()
-if c.upload.thread then return end
-
-c.upload.thread=task.spawn(function()
-while true do
-if not IsScriptMappingTransportReady(c.clientId)then
-task.wait(i)
-continue
-end
-if c.upload.head>c.upload.tail then
-if c.statusDirty then
-local l=c.stateVersion
-local m=UploadScriptSourceBatch(
-c.clientId,
-{}
-)
-if m and c.stateVersion==l then
-c.statusDirty=false
-end
-end
-task.wait(i)
-continue
-end
-
-local l={}
-local m=0
-while c.upload.head<=c.upload.tail and#l<g do
-local n=c.upload.queue[c.upload.head]
-local o=if n and type(n.source)=="string"then#n.source else 0
-if#l>0 and m+o>h then break end
-
-local p=DequeueScriptSourceUpload()
-if not p then continue end
-local q=c.jobs[p.debugId]
-local r=p.generation==c.generation and q~=nil
-local s=r and(
-(p.kind=="source"and q.state=="awaiting_upload")or
-(p.kind=="remove"and q.state=="removed")
-)
-if s then
-table.insert(l,p)
-m+=o
-end
-end
-if#l==0 then continue end
-
-local n=c.stateVersion
-local o=UploadScriptSourceBatch(c.clientId,l)
-if o then
-local p=0
-for q,r in l do
-if r.kind=="source"and r.generation==c.generation then
-if f:MarkMapped(r.debugId,false)then
-p+=1
-end
-end
-end
-c.statusDirty=
-c.stateVersion~=n+p
-else
-local p=false
-for q=#l,1,-1 do
-local r=l[q]
-if r.generation~=c.generation then
-continue
-end
-
-r.attempts=(r.attempts or 0)+1
-if r.kind=="source"and r.attempts>=j then
-p=f:MarkFailed(
-r.debugId,
-"Source upload failed after "..tostring(r.attempts).." attempts.",
-false
-)or p
-else
-EnqueueScriptSourceUpload(r)
-end
-end
-if p then f:Publish()end
-local q=l[1]and l[1].attempts or 1
-task.wait(math.min(2^math.max(0,q-1),k))
-end
-
-task.wait()
-end
-end)
-end
-
-return{
-EnqueueScriptSourceUpload=EnqueueScriptSourceUpload,
-IsScriptMappingTransportReady=IsScriptMappingTransportReady,
-ResetScriptSourceUploadQueue=ResetScriptSourceUploadQueue,
-StartUploadQueue=StartUploadQueue,
-UploadQueueMaxBytes=33554432,
-}
-end end function a.j():typeof(__modImpl())local b=a.cache.j if not b then b={c=__modImpl()}a.cache.j=b end return b.c end end do local function __modImpl()
-
-return function(b)
-local c=b.ScriptMappingPipeline
-local d=b.HttpService
-local e=b.BridgeURL
-local f=b.StripDecompilerBanner
-local g=b.base64_encode
-local h=b.BuiltInDecompile
-local i=b.GetScriptHash
-local j=b.DecompilerAttemptState
-local k=b.PreparedScript
-local l=b.Concurrency
-local m=256
-local n=2
-local o=3
-local p=8
-local q=65
-local r=1024
-local s={
-providerId=nil,
-expiresAt=0,
-refreshToken=nil,
-blockedBuiltinUntil=0,
-}
-local t={
-startedAt=nil,
-lastAt=nil,
-samples=0,
-lastReportAt=0,
-revision=0,
-}
-
-local function RunWithTimeout(u,v)
-local w=false
-local x=false
-local y
-
-local z=task.spawn(function()
-x,y=pcall(v)
-w=true
-end)
-
-local A=os.clock()+u
-while not w and os.clock()<A do
-task.wait(0.05)
-end
-
-if not w then
-pcall(task.cancel,z)
-return false,"Timed out after "..tostring(u).."s."
-end
-
-if not x then
-return false,y
-end
-
-return true,y
-end
-
-local function IsUnusableDecompiledSource(u)
-if type(u)~="string"then
-return true
-end
-
-local v=string.find(u,"%S")
-if not v then
-return true
-end
-
-local w=v+r-1
-local x=string.lower(string.sub(u,v,w))
-
-if string.find(x,"failed to decompile",1,true)then
-return true
-end
-
-if string.find(x,"decompiler server not active",1,true)then
-return true
-end
-
-if string.find(x,"decompiler is not active",1,true)then
-return true
-end
-
-return false
-end
-
-local function RememberScriptSourceForHash(u,v)
-if type(u)~="string"or u==""then return false end
-if IsUnusableDecompiledSource(v)then return false end
-
-c.sourceCacheByHash[u]=v
-c.sourceCacheCheckedByHash[u]=true
-return true
-end
-
-local function ReadScriptHash(u)
-if type(i)~="function"then return nil end
-
-local v,w=RunWithTimeout(n,function()
-return i(u)
-end)
-
-if not v or type(w)~="string"or w==""then
-return nil
-end
-
-return w
-end
-
-local function GetScriptHashForInstance(u)
-local v=u:GetDebugId()
-if c.scriptHashByDebugId[v]~=nil then
-return c.scriptHashByDebugId[v]or nil
-end
-
-local w=ReadScriptHash(u)
-c.scriptHashByDebugId[v]=w or false
-return w
-end
-
-local function FetchCachedScriptSourceBatch(u,v)
-if#v==0 then return true end
-
-local w,x=pcall(request,{
-Url="http://"..e.."/script-source-cache",
-Method="POST",
-Headers={
-["Content-Type"]="application/json",Accept=
-"application/json",
-},
-Body=d:JSONEncode{
-clientId=u,
-hashes=v,
-},
-})
-
-if not w or type(x)~="table"or x.StatusCode~=200 or type(x.Body)~="string"then
-return false
-end
-
-local y,z=pcall(function()
-return d:JSONDecode(x.Body)
-end)
-if not y or type(z)~="table"or type(z.sources)~="table"then
-return false
-end
-
-for A,B in ipairs(z.sources)do
-if type(B)=="table"then
-RememberScriptSourceForHash(B.scriptHash,B.source)
-end
-end
-
-return true
-end
-
-local function FetchCachedScriptSources(u,v)
-if type(request)~="function"then return end
-if type(u)~="string"or u==""then return end
-if type(v)~="table"then return end
-
-local w={}
-local x={}
-local function flush()
-local y=FetchCachedScriptSourceBatch(u,w)
-if y then
-for z,A in w do
-c.sourceCacheCheckedByHash[A]=true
-end
-end
-table.clear(w)
-end
-
-for y,z in ipairs(v)do
-if(
-type(z)=="string"and
-z~=""and
-not c.sourceCacheByHash[z]and
-not c.sourceCacheCheckedByHash[z]and
-not x[z]
-)then
-x[z]=true
-table.insert(w,z)
-if#w>=m then
-flush()
-end
-end
-end
-
-flush()
-end
-
-local function ReadScriptBytecode(u)
-local v,w=RunWithTimeout(o,function()
-return getscriptbytecode(u)
-end)
-if not v or w==nil then
-return false,w or"Failed to read script bytecode."
-end
-return true,w
-end
-
-local function TryBuiltInDecompile(u)
-if type(h)~="function"then
-return nil,0,"Executor built-in decompile is unavailable.",false
-end
-
-local v=os.clock()
-local w,x=RunWithTimeout(p,function()
-return h(u)
-end)
-local y=math.floor((os.clock()-v)*1000)
-if not w then
-local z=tostring(x or"Built-in decompile failed.")
-return nil,y,z,string.find(z,"Timed out",1,true)~=nil
-end
-if type(x)~="string"or x==""or IsUnusableDecompiledSource(x)then
-return nil,y,"Built-in decompile returned no source.",false
-end
-
-return f(x),y
-end
-
-local function IsActiveMappingContext(u,v)
-return(
-u==c.generation and
-v~=nil and
-v==c.clientId
-)
-end
-
-local function RefreshDecompilerPlan(u,v,w)
-v=v or c.generation
-w=w or c.clientId
-if not IsActiveMappingContext(v,w)then return nil end
-local x=os.clock()
-if not u and s.expiresAt>x then
-return s.providerId
-end
-if s.refreshToken then
-local y=x+2
-repeat task.wait()until not s.refreshToken or os.clock()>=y
-return s.providerId
-end
-if type(request)~="function"then return nil end
-
-local y={}
-s.refreshToken=y
-
-local z,A=RunWithTimeout(5,function()
-return request{
-Url="http://"..e.."/decompile-plan?clientId="..d:UrlEncode(w),
-Method="GET",
-Headers={Accept=
-"application/json",
-},
-}
-end)
-if s.refreshToken~=y then return nil end
-s.refreshToken=nil
-if not IsActiveMappingContext(v,w)then return nil end
-if not z or type(A)~="table"or A.StatusCode~=200 or type(A.Body)~="string"then
-s.providerId=nil
-s.expiresAt=x+0.25
-return nil
-end
-
-local B,C=pcall(function()
-return d:JSONDecode(A.Body)
-end)
-if not B or type(C)~="table"then
-s.providerId=nil
-s.expiresAt=x+0.25
-return nil
-end
-
-s.providerId=if type(C.providerId)=="string"then C.providerId else nil
-local D=math.max(0.25,math.min((tonumber(C.ttlMs)or 1000)/1000,5))
-s.expiresAt=os.clock()+D
-return s.providerId
-end
-
-local function ShouldUseDirectBuiltIn(u,v,w)
-if u~="builtin"then return false end
-if s.blockedBuiltinUntil>os.clock()then return false end
-return type(h)=="function"and RefreshDecompilerPlan(false,v,w)=="builtin"
-end
-
-local function PostBuiltInObservation(u,v,w)
-if not IsActiveMappingContext(v,w)then return end
-local x=c.session
-if not x then return end
-t.revision+=1
-u.clientId=w
-u.providerId="builtin"
-u.observationSessionId=x.id
-u.observationSessionStartedAt=x.startedAt
-u.observationRevision=t.revision
-u.beginObservationSession=true
-task.defer(function()
-if not IsActiveMappingContext(v,w)then return end
-pcall(request,{
-Url="http://"..e.."/decompiler-observations",
-Method="POST",
-Headers={
-["Content-Type"]="application/json",Accept=
-"application/json",
-},
-Body=d:JSONEncode(u),
-})
-end)
-end
-
-local function ReportBuiltInDecompileSuccess(u,v,w)
-if not IsActiveMappingContext(v,w)then return end
-local x=os.clock()
-if t.lastAt==nil or x-t.lastAt>2 then
-t.startedAt=x
-t.samples=0
-end
-
-t.lastAt=x
-t.startedAt=t.startedAt or x
-t.samples+=1
-if x-t.startedAt<0.25 then return end
-if x-t.lastReportAt<0.5 then return end
-t.lastReportAt=x
-
-local y=math.max(0.001,x-t.startedAt)
-PostBuiltInObservation({
-latencyMs=u,
-successCount=t.samples,
-throughputPerSecond=t.samples/y,
-throughputWindowMs=y*1000,
-throughputSamples=t.samples,
-},v,w)
-end
-
-local function ReportBuiltInDecompileFailure(u,v,w,x,y)
-if not IsActiveMappingContext(x,y)then return end
-s.providerId=nil
-s.expiresAt=0
-s.blockedBuiltinUntil=os.clock()+5
-if w==true then l:Reduce()end
-PostBuiltInObservation({
-latencyMs=v,
-errorMessage=tostring(u or"Built-in decompile failed."),
-timedOut=w==true,
-},x,y)
-end
-
-local function RequestServerDecompile(u,v,w,x)
-if type(request)~="function"then
-return nil,"request function is unavailable"
-end
-
-v=if type(v)=="table"then v else{}
-local y={
-clientId=x,
-bytecode=g(u),
-builtinAvailable=type(h)=="function",
-}
-if type(v.builtinSource)=="string"then
-y.builtinSource=v.builtinSource
-end
-if type(v.builtinLatencyMs)=="number"then
-y.builtinLatencyMs=v.builtinLatencyMs
-end
-if type(v.requestedProvider)=="string"then
-y.requestedProvider=v.requestedProvider
-end
-if type(v.disabledProviders)=="table"then
-y.disabledProviders=v.disabledProviders
-end
-
-local z,A=RunWithTimeout(q,function()
-return request{
-Url="http://"..e.."/decompile",
-Method="POST",
-Headers={
-["Content-Type"]="application/json",Accept=
-"application/json",
-},
-Body=d:JSONEncode(y),
-}
-end)
-if not z then
-return nil,tostring(A)
-end
-
-if type(A)~="table"or type(A.Body)~="string"then
-return nil,"Decompile server returned no response body."
-end
-
-local B,C=pcall(function()
-return d:JSONDecode(A.Body)
-end)
-if not B or type(C)~="table"then
-return nil,"Decompile server returned invalid JSON."
-end
-
-local D
-if type(C.attemptedProviders)=="table"and type(C.attemptedProviders[1])=="string"then
-D=C.attemptedProviders[1]
-end
-
-if C.ok==true and type(C.source)=="string"and C.source~=""then
-if IsUnusableDecompiledSource(C.source)then
-return nil,C.source,false,D
-end
-return f(C.source),nil,false,D
-end
-if C.needsBuiltin==true and C.providerId=="builtin"then
-return nil,nil,true,D
-end
-
-if type(C.error)=="string"and C.error~=""then
-return nil,C.error,false,D
-end
-if type(C.attempts)=="table"then
-return nil,table.concat(C.attempts,"\n\n"),false,D
-end
-
-return nil,"Decompile server failed without a detailed error.",false,D
-end
-
-local function PrepareScriptForMapping(u,v,w,x,y)
-w=w or c.generation
-x=x or c.clientId
-local z=u:GetDebugId()
-local A=GetScriptHashForInstance(u)
-if v and A then
-FetchCachedScriptSources(x,{A})
-end
-
-local B=A and c.sourceCacheByHash[A]or nil
-if B then
-if IsUnusableDecompiledSource(B)then
-c.sourceCacheByHash[A]=nil
-else
-return{
-debugId=z,
-scriptHash=A,
-source=B,
-}
-end
-end
-
-local C=RefreshDecompilerPlan(false,w,x)
-local D=y or C
-local E=y=="builtin"
-if E or ShouldUseDirectBuiltIn(D,w,x)then
-return{
-debugId=z,
-scriptHash=A,
-retryProviderId=y,
-useDirectBuiltin=true,
-forceDirectBuiltinRetry=E,
+    if ScriptMappingPipeline.upload.thread then return end
+
+    ScriptMappingPipeline.upload.thread = task.spawn(function()
+        while true do
+            if not IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then
+                task.wait(UploadFlushInterval)
+                continue
+            end
+            if ScriptMappingPipeline.upload.head > ScriptMappingPipeline.upload.tail then
+                if ScriptMappingPipeline.statusDirty then
+                    local stateVersion = ScriptMappingPipeline.stateVersion
+                    local uploaded = UploadScriptSourceBatch(
+                        ScriptMappingPipeline.clientId,
+                        {}
+                    )
+                    if uploaded and ScriptMappingPipeline.stateVersion == stateVersion then
+                        ScriptMappingPipeline.statusDirty = false
+                    end
+                end
+                task.wait(UploadFlushInterval)
+                continue
+            end
+
+            local batch = {}
+            local batchBytes = 0
+            while ScriptMappingPipeline.upload.head <= ScriptMappingPipeline.upload.tail and #batch < UploadBatchMax do
+                local nextItem = ScriptMappingPipeline.upload.queue[ScriptMappingPipeline.upload.head]
+                local nextBytes = if nextItem and type(nextItem.source) == "string" then #nextItem.source else 0
+                if #batch > 0 and batchBytes + nextBytes > UploadBatchMaxBytes then break end
+
+                local item = DequeueScriptSourceUpload()
+                if not item then continue end
+                local job = ScriptMappingPipeline.jobs[item.debugId]
+                local itemIsCurrent = item.generation == ScriptMappingPipeline.generation and job ~= nil
+                local itemIsReady = itemIsCurrent and (
+                    (item.kind == "source" and job.state == "awaiting_upload") or
+                    (item.kind == "remove" and job.state == "removed")
+                )
+                if itemIsReady then
+                    table.insert(batch, item)
+                    batchBytes += nextBytes
+                end
+            end
+            if #batch == 0 then continue end
+
+            local stateVersion = ScriptMappingPipeline.stateVersion
+            local uploaded = UploadScriptSourceBatch(ScriptMappingPipeline.clientId, batch)
+            if uploaded then
+                local changedCount = 0
+                for _, item in batch do
+                    if item.kind == "source" and item.generation == ScriptMappingPipeline.generation then
+                        if JobStatus:MarkMapped(item.debugId, false) then
+                            changedCount += 1
+                        end
+                    end
+                end
+                ScriptMappingPipeline.statusDirty =
+                    ScriptMappingPipeline.stateVersion ~= stateVersion + changedCount
+            else
+                local mappingStateChanged = false
+                for idx = #batch, 1, -1 do
+                    local item = batch[idx]
+                    if item.generation ~= ScriptMappingPipeline.generation then
+                        continue
+                    end
+
+                    item.attempts = (item.attempts or 0) + 1
+                    if item.kind == "source" and item.attempts >= UploadMaxAttempts then
+                        mappingStateChanged = JobStatus:MarkFailed(
+                            item.debugId,
+                            "Source upload failed after " .. tostring(item.attempts) .. " attempts.",
+                            false
+                        ) or mappingStateChanged
+                    else
+                        EnqueueScriptSourceUpload(item)
+                    end
+                end
+                if mappingStateChanged then JobStatus:Publish() end
+                local attempts = batch[1] and batch[1].attempts or 1
+                task.wait(math.min(2 ^ math.max(0, attempts - 1), UploadRetryMaxSeconds))
+            end
+
+            task.wait()
+        end
+    end)
+end
+
+return {
+    EnqueueScriptSourceUpload = EnqueueScriptSourceUpload,
+    IsScriptMappingTransportReady = IsScriptMappingTransportReady,
+    ResetScriptSourceUploadQueue = ResetScriptSourceUploadQueue,
+    StartUploadQueue = StartUploadQueue,
+    UploadQueueMaxBytes = 32 * 1024 * 1024,
 }
 end
 
-local F,G=ReadScriptBytecode(u)
-if not F then
-return nil,G
-end
-
-return{
-debugId=z,
-scriptHash=A,
-bytecode=G,
-retryProviderId=y,
+        end
+        function __MCP_CONNECTOR_MODULES.m10()
+            local v = __MCP_CONNECTOR_MODULES.cache.m10
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m10 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/decompiler/client.luau
+    do
+        local function __modImpl()
+return function(dependencies)
+local ScriptMappingPipeline = dependencies.ScriptMappingPipeline
+local HttpService = dependencies.HttpService
+local BridgeURL = dependencies.BridgeURL
+local StripDecompilerBanner = dependencies.StripDecompilerBanner
+local base64_encode = dependencies.base64_encode
+local BuiltInDecompile = dependencies.BuiltInDecompile
+local GetScriptHash = dependencies.GetScriptHash
+local DecompilerAttemptState = dependencies.DecompilerAttemptState
+local PreparedScript = dependencies.PreparedScript
+local Concurrency = dependencies.Concurrency
+local SourceCacheLookupBatchMax = 256
+local ScriptHashTimeoutSeconds = 2
+local BytecodeTimeoutSeconds = 3
+local BuiltInDecompileTimeoutSeconds = 8
+local ServerDecompileTimeoutSeconds = 65
+local UnusableSourceScanChars = 1024
+local DecompilerPlan = {
+    providerId = nil,
+    expiresAt = 0,
+    refreshToken = nil,
+    blockedBuiltinUntil = 0,
 }
+local BuiltInObservations = {
+    startedAt = nil,
+    lastAt = nil,
+    samples = 0,
+    lastReportAt = 0,
+    revision = 0,
+}
+
+local function RunWithTimeout(timeoutSeconds, callback)
+    local completed = false
+    local success = false
+    local result = nil
+
+    local worker = task.spawn(function()
+        success, result = pcall(callback)
+        completed = true
+    end)
+
+    local deadline = os.clock() + timeoutSeconds
+    while not completed and os.clock() < deadline do
+        task.wait(0.05)
+    end
+
+    if not completed then
+        pcall(task.cancel, worker)
+        return false, "Timed out after " .. tostring(timeoutSeconds) .. "s."
+    end
+
+    if not success then
+        return false, result
+    end
+
+    return true, result
 end
 
-local function BuildServerOptions(u,v)
-local w={}
-if type(u.retryProviderId)=="string"then
-w.requestedProvider=u.retryProviderId
-end
-if type(v)=="table"then
-for x,y in v do
-w[x]=y
-end
-end
-return if next(w)==nil then nil else w
+local function IsUnusableDecompiledSource(source)
+    if type(source) ~= "string" then
+        return true
+    end
+
+    local firstContent = string.find(source, "%S")
+    if not firstContent then
+        return true
+    end
+
+    local scanEnd = firstContent + UnusableSourceScanChars - 1
+    local lowered = string.lower(string.sub(source, firstContent, scanEnd))
+
+    if string.find(lowered, "failed to decompile", 1, true) then
+        return true
+    end
+
+    if string.find(lowered, "decompiler server not active", 1, true) then
+        return true
+    end
+
+    if string.find(lowered, "decompiler is not active", 1, true) then
+        return true
+    end
+
+    return false
 end
 
-local function TakeRetryServerOptions(u,v)
-local w=BuildServerOptions(u,v)
-u.retryProviderId=nil
-return w
+local function RememberScriptSourceForHash(scriptHash, source)
+    if type(scriptHash) ~= "string" or scriptHash == "" then return false end
+    if IsUnusableDecompiledSource(source) then return false end
+
+    ScriptMappingPipeline.sourceCacheByHash[scriptHash] = source
+    ScriptMappingPipeline.sourceCacheCheckedByHash[scriptHash] = true
+    return true
 end
 
-local function DecompileScriptSource(u,v,w,x)
-w=w or c.generation
-x=x or c.clientId
-local y
-if not v then
-v,y=PrepareScriptForMapping(u,true,w,x)
-end
-if not v then
-return nil,y or"Failed to prepare script for decompile.",nil,nil
+local function ReadScriptHash(script)
+    if type(GetScriptHash) ~= "function" then return nil end
+
+    local success, result = RunWithTimeout(ScriptHashTimeoutSeconds, function()
+        return GetScriptHash(script)
+    end)
+
+    if not success or type(result) ~= "string" or result == "" then
+        return nil
+    end
+
+    return result
 end
 
-if type(v.source)=="string"and v.source~=""then
-return v.source,nil,v.scriptHash,v
-end
-if v.useDirectBuiltin==true then
-local z=v.forceDirectBuiltinRetry==true or
-j.CanAttemptBuiltIn(
-v,
-s.blockedBuiltinUntil,
-os.clock()
-)
-if z then
-v.retryProviderId=nil
-v.forceDirectBuiltinRetry=nil
-v.initialProviderId=v.initialProviderId or"builtin"
-j.MarkBuiltInAttempted(v)
-local A,B,C,D=TryBuiltInDecompile(u)
-if A then
-ReportBuiltInDecompileSuccess(B,w,x)
-if v.scriptHash then
-RememberScriptSourceForHash(v.scriptHash,A)
-end
-return A,nil,v.scriptHash,v
+local function GetScriptHashForInstance(script)
+    local debugId = script:GetDebugId()
+    if ScriptMappingPipeline.scriptHashByDebugId[debugId] ~= nil then
+        return ScriptMappingPipeline.scriptHashByDebugId[debugId] or nil
+    end
+
+    local scriptHash = ReadScriptHash(script)
+    ScriptMappingPipeline.scriptHashByDebugId[debugId] = scriptHash or false
+    return scriptHash
 end
 
-j.DisableBuiltIn(v)
-ReportBuiltInDecompileFailure(C,B,D,w,x)
-end
-local A,B=k.MaterializeServerFallback(v,function()
-return ReadScriptBytecode(u)
-end)
-if not A then
-return nil,B,v.scriptHash,v
-end
+local function FetchCachedScriptSourceBatch(clientId, hashesToFetch)
+    if #hashesToFetch == 0 then return true end
+
+    local ok, response = pcall(request, {
+        Url = "http://" .. BridgeURL .. "/script-source-cache",
+        Method = "POST",
+        Headers = {
+            ["Content-Type"] = "application/json",
+            ["Accept"] = "application/json",
+        },
+        Body = HttpService:JSONEncode({
+            clientId = clientId,
+            hashes = hashesToFetch,
+        }),
+    })
+
+    if not ok or type(response) ~= "table" or response.StatusCode ~= 200 or type(response.Body) ~= "string" then
+        return false
+    end
+
+    local decodedOk, decoded = pcall(function()
+        return HttpService:JSONDecode(response.Body)
+    end)
+    if not decodedOk or type(decoded) ~= "table" or type(decoded.sources) ~= "table" then
+        return false
+    end
+
+    for _, item in ipairs(decoded.sources) do
+        if type(item) == "table" then
+            RememberScriptSourceForHash(item.scriptHash, item.source)
+        end
+    end
+
+    return true
 end
 
-if type(v.bytecode)~="string"then
-return nil,"Prepared script is missing bytecode.",v.scriptHash,v
+local function FetchCachedScriptSources(clientId, scriptHashes)
+    if type(request) ~= "function" then return end
+    if type(clientId) ~= "string" or clientId == "" then return end
+    if type(scriptHashes) ~= "table" then return end
+
+    local hashesToFetch = {}
+    local seen = {}
+    local function flush()
+        local fetched = FetchCachedScriptSourceBatch(clientId, hashesToFetch)
+        if fetched then
+            for _, scriptHash in hashesToFetch do
+                ScriptMappingPipeline.sourceCacheCheckedByHash[scriptHash] = true
+            end
+        end
+        table.clear(hashesToFetch)
+    end
+
+    for _, scriptHash in ipairs(scriptHashes) do
+        if (
+            type(scriptHash) == "string" and
+            scriptHash ~= "" and
+            not ScriptMappingPipeline.sourceCacheByHash[scriptHash] and
+            not ScriptMappingPipeline.sourceCacheCheckedByHash[scriptHash] and
+            not seen[scriptHash]
+        ) then
+            seen[scriptHash] = true
+            table.insert(hashesToFetch, scriptHash)
+            if #hashesToFetch >= SourceCacheLookupBatchMax then
+                flush()
+            end
+        end
+    end
+
+    flush()
 end
 
-local z=TakeRetryServerOptions(
-v,
-if v.builtinDisabled==true then{disabledProviders={"builtin"}}else nil
-)
-local A,B,C,D=RequestServerDecompile(
-v.bytecode,
-z,
-w,
-x
-)
-if not v.initialProviderId and type(D)=="string"then
-v.initialProviderId=D
-end
-if C then
-local E=j.CanAttemptBuiltIn(
-v,
-s.blockedBuiltinUntil,
-os.clock()
-)
-if E then
-j.MarkBuiltInAttempted(v)
-local F,G,H,I=TryBuiltInDecompile(u)
-if F then
-ReportBuiltInDecompileSuccess(G,w,x)
-A,B=RequestServerDecompile(v.bytecode,BuildServerOptions(v,{
-requestedProvider="builtin",
-builtinSource=F,
-builtinLatencyMs=G,
-}),w,x)
-else
-j.DisableBuiltIn(v)
-ReportBuiltInDecompileFailure(H,G,I,w,x)
-A,B=RequestServerDecompile(v.bytecode,BuildServerOptions(v,{
-disabledProviders={"builtin"},
-}),w,x)
-end
-else
-j.DisableBuiltIn(v)
-A,B=RequestServerDecompile(v.bytecode,BuildServerOptions(v,{
-disabledProviders={"builtin"},
-}),w,x)
-end
-end
-if not A then
-return nil,B,v.scriptHash,v
+local function ReadScriptBytecode(script)
+    local success, bytecode = RunWithTimeout(BytecodeTimeoutSeconds, function()
+        return getscriptbytecode(script)
+    end)
+    if not success or bytecode == nil then
+        return false, bytecode or "Failed to read script bytecode."
+    end
+    return true, bytecode
 end
 
-if v.scriptHash then
-RememberScriptSourceForHash(v.scriptHash,A)
+local function TryBuiltInDecompile(script)
+    if type(BuiltInDecompile) ~= "function" then
+        return nil, 0, "Executor built-in decompile is unavailable.", false
+    end
+
+    local startedAt = os.clock()
+    local success, source = RunWithTimeout(BuiltInDecompileTimeoutSeconds, function()
+        return BuiltInDecompile(script)
+    end)
+    local latencyMs = math.floor((os.clock() - startedAt) * 1000)
+    if not success then
+        local errorMessage = tostring(source or "Built-in decompile failed.")
+        return nil, latencyMs, errorMessage, string.find(errorMessage, "Timed out", 1, true) ~= nil
+    end
+    if type(source) ~= "string" or source == "" or IsUnusableDecompiledSource(source) then
+        return nil, latencyMs, "Built-in decompile returned no source.", false
+    end
+
+    return StripDecompilerBanner(source), latencyMs
 end
-return A,nil,v.scriptHash,v
+
+local function IsActiveMappingContext(generation, clientId)
+    return (
+        generation == ScriptMappingPipeline.generation and
+        clientId ~= nil and
+        clientId == ScriptMappingPipeline.clientId
+    )
+end
+
+local function RefreshDecompilerPlan(force, generation, clientId)
+    generation = generation or ScriptMappingPipeline.generation
+    clientId = clientId or ScriptMappingPipeline.clientId
+    if not IsActiveMappingContext(generation, clientId) then return nil end
+    local now = os.clock()
+    if not force and DecompilerPlan.expiresAt > now then
+        return DecompilerPlan.providerId
+    end
+    if DecompilerPlan.refreshToken then
+        local deadline = now + 2
+        repeat task.wait() until not DecompilerPlan.refreshToken or os.clock() >= deadline
+        return DecompilerPlan.providerId
+    end
+    if type(request) ~= "function" then return nil end
+
+    local refreshToken = {}
+    DecompilerPlan.refreshToken = refreshToken
+
+    local success, response = RunWithTimeout(5, function()
+        return request({
+            Url = "http://" .. BridgeURL .. "/decompile-plan?clientId=" .. HttpService:UrlEncode(clientId),
+            Method = "GET",
+            Headers = {
+                ["Accept"] = "application/json",
+            },
+        })
+    end)
+    if DecompilerPlan.refreshToken ~= refreshToken then return nil end
+    DecompilerPlan.refreshToken = nil
+    if not IsActiveMappingContext(generation, clientId) then return nil end
+    if not success or type(response) ~= "table" or response.StatusCode ~= 200 or type(response.Body) ~= "string" then
+        DecompilerPlan.providerId = nil
+        DecompilerPlan.expiresAt = now + 0.25
+        return nil
+    end
+
+    local decodedOk, plan = pcall(function()
+        return HttpService:JSONDecode(response.Body)
+    end)
+    if not decodedOk or type(plan) ~= "table" then
+        DecompilerPlan.providerId = nil
+        DecompilerPlan.expiresAt = now + 0.25
+        return nil
+    end
+
+    DecompilerPlan.providerId = if type(plan.providerId) == "string" then plan.providerId else nil
+    local ttlSeconds = math.max(0.25, math.min((tonumber(plan.ttlMs) or 1000) / 1000, 5))
+    DecompilerPlan.expiresAt = os.clock() + ttlSeconds
+    return DecompilerPlan.providerId
+end
+
+local function ShouldUseDirectBuiltIn(providerId, generation, clientId)
+    if providerId ~= "builtin" then return false end
+    if DecompilerPlan.blockedBuiltinUntil > os.clock() then return false end
+    return type(BuiltInDecompile) == "function" and RefreshDecompilerPlan(false, generation, clientId) == "builtin"
+end
+
+local function PostBuiltInObservation(body, generation, clientId)
+    if not IsActiveMappingContext(generation, clientId) then return end
+    local session = ScriptMappingPipeline.session
+    if not session then return end
+    BuiltInObservations.revision += 1
+    body.clientId = clientId
+    body.providerId = "builtin"
+    body.observationSessionId = session.id
+    body.observationSessionStartedAt = session.startedAt
+    body.observationRevision = BuiltInObservations.revision
+    body.beginObservationSession = true
+    task.defer(function()
+        if not IsActiveMappingContext(generation, clientId) then return end
+        pcall(request, {
+            Url = "http://" .. BridgeURL .. "/decompiler-observations",
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Accept"] = "application/json",
+            },
+            Body = HttpService:JSONEncode(body),
+        })
+    end)
+end
+
+local function ReportBuiltInDecompileSuccess(latencyMs, generation, clientId)
+    if not IsActiveMappingContext(generation, clientId) then return end
+    local now = os.clock()
+    if BuiltInObservations.lastAt == nil or now - BuiltInObservations.lastAt > 2 then
+        BuiltInObservations.startedAt = now
+        BuiltInObservations.samples = 0
+    end
+
+    BuiltInObservations.lastAt = now
+    BuiltInObservations.startedAt = BuiltInObservations.startedAt or now
+    BuiltInObservations.samples += 1
+    if now - BuiltInObservations.startedAt < 0.25 then return end
+    if now - BuiltInObservations.lastReportAt < 0.5 then return end
+    BuiltInObservations.lastReportAt = now
+
+    local windowSeconds = math.max(0.001, now - BuiltInObservations.startedAt)
+    PostBuiltInObservation({
+        latencyMs = latencyMs,
+        successCount = BuiltInObservations.samples,
+        throughputPerSecond = BuiltInObservations.samples / windowSeconds,
+        throughputWindowMs = windowSeconds * 1000,
+        throughputSamples = BuiltInObservations.samples,
+    }, generation, clientId)
+end
+
+local function ReportBuiltInDecompileFailure(errorMessage, latencyMs, timedOut, generation, clientId)
+    if not IsActiveMappingContext(generation, clientId) then return end
+    DecompilerPlan.providerId = nil
+    DecompilerPlan.expiresAt = 0
+    DecompilerPlan.blockedBuiltinUntil = os.clock() + 5
+    if timedOut == true then Concurrency:Reduce() end
+    PostBuiltInObservation({
+        latencyMs = latencyMs,
+        errorMessage = tostring(errorMessage or "Built-in decompile failed."),
+        timedOut = timedOut == true,
+    }, generation, clientId)
+end
+
+local function RequestServerDecompile(bytecode, options, generation, clientId)
+    if type(request) ~= "function" then
+        return nil, "request function is unavailable"
+    end
+
+    options = if type(options) == "table" then options else {}
+    local body = {
+        clientId = clientId,
+        bytecode = base64_encode(bytecode),
+        builtinAvailable = type(BuiltInDecompile) == "function",
+    }
+    if type(options.builtinSource) == "string" then
+        body.builtinSource = options.builtinSource
+    end
+    if type(options.builtinLatencyMs) == "number" then
+        body.builtinLatencyMs = options.builtinLatencyMs
+    end
+    if type(options.requestedProvider) == "string" then
+        body.requestedProvider = options.requestedProvider
+    end
+    if type(options.disabledProviders) == "table" then
+        body.disabledProviders = options.disabledProviders
+    end
+
+    local success, response = RunWithTimeout(ServerDecompileTimeoutSeconds, function()
+        return request({
+            Url = "http://" .. BridgeURL .. "/decompile",
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Accept"] = "application/json",
+            },
+            Body = HttpService:JSONEncode(body),
+        })
+    end)
+    if not success then
+        return nil, tostring(response)
+    end
+
+    if type(response) ~= "table" or type(response.Body) ~= "string" then
+        return nil, "Decompile server returned no response body."
+    end
+
+    local decodedOk, decoded = pcall(function()
+        return HttpService:JSONDecode(response.Body)
+    end)
+    if not decodedOk or type(decoded) ~= "table" then
+        return nil, "Decompile server returned invalid JSON."
+    end
+
+    local firstAttemptedProvider
+    if type(decoded.attemptedProviders) == "table" and type(decoded.attemptedProviders[1]) == "string" then
+        firstAttemptedProvider = decoded.attemptedProviders[1]
+    end
+
+    if decoded.ok == true and type(decoded.source) == "string" and decoded.source ~= "" then
+        if IsUnusableDecompiledSource(decoded.source) then
+            return nil, decoded.source, false, firstAttemptedProvider
+        end
+        return StripDecompilerBanner(decoded.source), nil, false, firstAttemptedProvider
+    end
+    if decoded.needsBuiltin == true and decoded.providerId == "builtin" then
+        return nil, nil, true, firstAttemptedProvider
+    end
+
+    if type(decoded.error) == "string" and decoded.error ~= "" then
+        return nil, decoded.error, false, firstAttemptedProvider
+    end
+    if type(decoded.attempts) == "table" then
+        return nil, table.concat(decoded.attempts, "\n\n"), false, firstAttemptedProvider
+    end
+
+    return nil, "Decompile server failed without a detailed error.", false, firstAttemptedProvider
+end
+
+local function PrepareScriptForMapping(script, fetchCache, generation, clientId, retryProviderId)
+    generation = generation or ScriptMappingPipeline.generation
+    clientId = clientId or ScriptMappingPipeline.clientId
+    local debugId = script:GetDebugId()
+    local scriptHash = GetScriptHashForInstance(script)
+    if fetchCache and scriptHash then
+        FetchCachedScriptSources(clientId, { scriptHash })
+    end
+
+    local cachedSource = scriptHash and ScriptMappingPipeline.sourceCacheByHash[scriptHash] or nil
+    if cachedSource then
+        if IsUnusableDecompiledSource(cachedSource) then
+            ScriptMappingPipeline.sourceCacheByHash[scriptHash] = nil
+        else
+            return {
+                debugId = debugId,
+                scriptHash = scriptHash,
+                source = cachedSource,
+            }
+        end
+    end
+
+    local plannedProvider = RefreshDecompilerPlan(false, generation, clientId)
+    local selectedProvider = retryProviderId or plannedProvider
+    local retryDirectBuiltin = retryProviderId == "builtin"
+    if retryDirectBuiltin or ShouldUseDirectBuiltIn(selectedProvider, generation, clientId) then
+        return {
+            debugId = debugId,
+            scriptHash = scriptHash,
+            retryProviderId = retryProviderId,
+            useDirectBuiltin = true,
+            forceDirectBuiltinRetry = retryDirectBuiltin,
+        }
+    end
+
+    local okBytecode, bytecodeOrError = ReadScriptBytecode(script)
+    if not okBytecode then
+        return nil, bytecodeOrError
+    end
+
+    return {
+        debugId = debugId,
+        scriptHash = scriptHash,
+        bytecode = bytecodeOrError,
+        retryProviderId = retryProviderId,
+    }
+end
+
+local function BuildServerOptions(prepared, overrides)
+    local options = {}
+    if type(prepared.retryProviderId) == "string" then
+        options.requestedProvider = prepared.retryProviderId
+    end
+    if type(overrides) == "table" then
+        for name, value in overrides do
+            options[name] = value
+        end
+    end
+    return if next(options) == nil then nil else options
+end
+
+local function TakeRetryServerOptions(prepared, overrides)
+    local options = BuildServerOptions(prepared, overrides)
+    prepared.retryProviderId = nil
+    return options
+end
+
+local function DecompileScriptSource(script, prepared, generation, clientId)
+    generation = generation or ScriptMappingPipeline.generation
+    clientId = clientId or ScriptMappingPipeline.clientId
+    local prepareError
+    if not prepared then
+        prepared, prepareError = PrepareScriptForMapping(script, true, generation, clientId)
+    end
+    if not prepared then
+        return nil, prepareError or "Failed to prepare script for decompile.", nil, nil
+    end
+
+    if type(prepared.source) == "string" and prepared.source ~= "" then
+        return prepared.source, nil, prepared.scriptHash, prepared
+    end
+    if prepared.useDirectBuiltin == true then
+        local canAttemptDirectBuiltin = prepared.forceDirectBuiltinRetry == true or
+            DecompilerAttemptState.CanAttemptBuiltIn(
+                prepared,
+                DecompilerPlan.blockedBuiltinUntil,
+                os.clock()
+            )
+        if canAttemptDirectBuiltin then
+            prepared.retryProviderId = nil
+            prepared.forceDirectBuiltinRetry = nil
+            prepared.initialProviderId = prepared.initialProviderId or "builtin"
+            DecompilerAttemptState.MarkBuiltInAttempted(prepared)
+            local builtinSource, builtinLatencyMs, builtinError, builtinTimedOut = TryBuiltInDecompile(script)
+            if builtinSource then
+                ReportBuiltInDecompileSuccess(builtinLatencyMs, generation, clientId)
+                if prepared.scriptHash then
+                    RememberScriptSourceForHash(prepared.scriptHash, builtinSource)
+                end
+                return builtinSource, nil, prepared.scriptHash, prepared
+            end
+
+            DecompilerAttemptState.DisableBuiltIn(prepared)
+            ReportBuiltInDecompileFailure(builtinError, builtinLatencyMs, builtinTimedOut, generation, clientId)
+        end
+        local okBytecode, bytecodeOrError = PreparedScript.MaterializeServerFallback(prepared, function()
+            return ReadScriptBytecode(script)
+        end)
+        if not okBytecode then
+            return nil, bytecodeOrError, prepared.scriptHash, prepared
+        end
+    end
+
+    if type(prepared.bytecode) ~= "string" then
+        return nil, "Prepared script is missing bytecode.", prepared.scriptHash, prepared
+    end
+
+    local serverOptions = TakeRetryServerOptions(
+        prepared,
+        if prepared.builtinDisabled == true then { disabledProviders = { "builtin" } } else nil
+    )
+    local source, errorMessage, needsBuiltin, firstAttemptedProvider = RequestServerDecompile(
+        prepared.bytecode,
+        serverOptions,
+        generation,
+        clientId
+    )
+    if not prepared.initialProviderId and type(firstAttemptedProvider) == "string" then
+        prepared.initialProviderId = firstAttemptedProvider
+    end
+    if needsBuiltin then
+        local canAttemptBuiltin = DecompilerAttemptState.CanAttemptBuiltIn(
+            prepared,
+            DecompilerPlan.blockedBuiltinUntil,
+            os.clock()
+        )
+        if canAttemptBuiltin then
+            DecompilerAttemptState.MarkBuiltInAttempted(prepared)
+            local builtinSource, builtinLatencyMs, builtinError, builtinTimedOut = TryBuiltInDecompile(script)
+            if builtinSource then
+                ReportBuiltInDecompileSuccess(builtinLatencyMs, generation, clientId)
+                source, errorMessage = RequestServerDecompile(prepared.bytecode, BuildServerOptions(prepared, {
+                    requestedProvider = "builtin",
+                    builtinSource = builtinSource,
+                    builtinLatencyMs = builtinLatencyMs,
+                }), generation, clientId)
+            else
+                DecompilerAttemptState.DisableBuiltIn(prepared)
+                ReportBuiltInDecompileFailure(builtinError, builtinLatencyMs, builtinTimedOut, generation, clientId)
+                source, errorMessage = RequestServerDecompile(prepared.bytecode, BuildServerOptions(prepared, {
+                    disabledProviders = { "builtin" },
+                }), generation, clientId)
+            end
+        else
+            DecompilerAttemptState.DisableBuiltIn(prepared)
+            source, errorMessage = RequestServerDecompile(prepared.bytecode, BuildServerOptions(prepared, {
+                disabledProviders = { "builtin" },
+            }), generation, clientId)
+        end
+    end
+    if not source then
+        return nil, errorMessage, prepared.scriptHash, prepared
+    end
+
+    if prepared.scriptHash then
+        RememberScriptSourceForHash(prepared.scriptHash, source)
+    end
+    return source, nil, prepared.scriptHash, prepared
 end
 
 local function ResetDecompilerClient()
-s.providerId=nil
-s.expiresAt=0
-s.refreshToken=nil
-s.blockedBuiltinUntil=0
-t.startedAt=nil
-t.lastAt=nil
-t.samples=0
-t.lastReportAt=0
-t.revision=0
+    DecompilerPlan.providerId = nil
+    DecompilerPlan.expiresAt = 0
+    DecompilerPlan.refreshToken = nil
+    DecompilerPlan.blockedBuiltinUntil = 0
+    BuiltInObservations.startedAt = nil
+    BuiltInObservations.lastAt = nil
+    BuiltInObservations.samples = 0
+    BuiltInObservations.lastReportAt = 0
+    BuiltInObservations.revision = 0
 end
 
-return{
-DecompileScriptSource=DecompileScriptSource,
-FetchCachedScriptSources=FetchCachedScriptSources,
-GetScriptHashForInstance=GetScriptHashForInstance,
-PrepareScriptForMapping=PrepareScriptForMapping,
-RefreshDecompilerPlan=RefreshDecompilerPlan,
-ResetDecompilerClient=ResetDecompilerClient,
-TakeRetryServerOptions=TakeRetryServerOptions,
+return {
+    DecompileScriptSource = DecompileScriptSource,
+    FetchCachedScriptSources = FetchCachedScriptSources,
+    GetScriptHashForInstance = GetScriptHashForInstance,
+    PrepareScriptForMapping = PrepareScriptForMapping,
+    RefreshDecompilerPlan = RefreshDecompilerPlan,
+    ResetDecompilerClient = ResetDecompilerClient,
+    TakeRetryServerOptions = TakeRetryServerOptions,
 }
-end end function a.k():typeof(__modImpl())local b=a.cache.k if not b then b={c=__modImpl()}a.cache.k=b end return b.c end end do local function __modImpl()
+end
 
-return function(b)
-local c=b.ScriptMappingPipeline
-local d=b.WorkerPool
-local e=b.UploadSession
-local f=b.GenerateSessionGuid
-local g=b.CoreGui
-local h=b.CorePackages
-local i=b.ScriptContext
-local j=b.getnilinstances
-local k=b.WorkerCount
-local l=b.Concurrency
-local m=b.JobStatus
-local n=b.FailedResync
-local o=b.UploadClient
-local p=b.DecompilerClient
-local q=o.EnqueueScriptSourceUpload
-local r=o.IsScriptMappingTransportReady
-local s=o.ResetScriptSourceUploadQueue
-local t=p.DecompileScriptSource
-local u=p.FetchCachedScriptSources
-local v=p.GetScriptHashForInstance
-local w=p.PrepareScriptForMapping
-local x=p.RefreshDecompilerPlan
-local y=p.ResetDecompilerClient
-local z=4
-local A=8
-local B=256
-local C
+        end
+        function __MCP_CONNECTOR_MODULES.m11()
+            local v = __MCP_CONNECTOR_MODULES.cache.m11
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m11 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/mapping/lifecycle.luau
+    do
+        local function __modImpl()
+return function(dependencies)
+local ScriptMappingPipeline = dependencies.ScriptMappingPipeline
+local WorkerPool = dependencies.WorkerPool
+local UploadSession = dependencies.UploadSession
+local GenerateSessionGuid = dependencies.GenerateSessionGuid
+local CoreGui = dependencies.CoreGui
+local CorePackages = dependencies.CorePackages
+local ScriptContext = dependencies.ScriptContext
+local getnilinstances = dependencies.getnilinstances
+local ScriptMappingWorkerCount = dependencies.WorkerCount
+local Concurrency = dependencies.Concurrency
+local JobStatus = dependencies.JobStatus
+local FailedResync = dependencies.FailedResync
+local UploadClient = dependencies.UploadClient
+local DecompilerClient = dependencies.DecompilerClient
+local EnqueueScriptSourceUpload = UploadClient.EnqueueScriptSourceUpload
+local IsScriptMappingTransportReady = UploadClient.IsScriptMappingTransportReady
+local ResetScriptSourceUploadQueue = UploadClient.ResetScriptSourceUploadQueue
+local DecompileScriptSource = DecompilerClient.DecompileScriptSource
+local FetchCachedScriptSources = DecompilerClient.FetchCachedScriptSources
+local GetScriptHashForInstance = DecompilerClient.GetScriptHashForInstance
+local PrepareScriptForMapping = DecompilerClient.PrepareScriptForMapping
+local RefreshDecompilerPlan = DecompilerClient.RefreshDecompilerPlan
+local ResetDecompilerClient = DecompilerClient.ResetDecompilerClient
+local MappingMaxAttempts = 4
+local MappingRetryMaxSeconds = 8
+local SourceCacheLookupBatchMax = 256
+local HandleMappingWorkerError
 
 local function PublishCurrentMappingStatus()
-m:Publish()
+    JobStatus:Publish()
 end
 
-local function RemoveScriptFromMapping(D,E)
-local F=c.jobs[D]
-if E~=c.generation or not F or F.state=="removed"then return end
+local function RemoveScriptFromMapping(debugId, generation)
+    local job = ScriptMappingPipeline.jobs[debugId]
+    if generation ~= ScriptMappingPipeline.generation or not job or job.state == "removed" then return end
 
-c.instances[D]=nil
-c:SetJobState(F,"removed")
-F.script=nil
-F.prepared=nil
-q{
-kind="remove",
-debugId=D,
-generation=E,
-attempts=0,
-}
+    ScriptMappingPipeline.instances[debugId] = nil
+    ScriptMappingPipeline:SetJobState(job, "removed")
+    job.script = nil
+    job.prepared = nil
+    EnqueueScriptSourceUpload({
+        kind = "remove",
+        debugId = debugId,
+        generation = generation,
+        attempts = 0,
+    })
 end
 
-local function AttachScriptToMappingJob(D,E)
-D.script=E
-c.instances[D.debugId]=E
-if D.destroyingConnection then return end
-local F=D.generation
-D.destroyingConnection=E.Destroying:Once(function()
-RemoveScriptFromMapping(D.debugId,F)
-end)
+local function AttachScriptToMappingJob(job, script)
+    job.script = script
+    ScriptMappingPipeline.instances[job.debugId] = script
+    if job.destroyingConnection then return end
+    local generation = job.generation
+    job.destroyingConnection = script.Destroying:Once(function()
+        RemoveScriptFromMapping(job.debugId, generation)
+    end)
 end
 
-local function TrackScriptForMapping(D)
-return c:TrackJob(D)~=nil
+local function TrackScriptForMapping(debugId)
+    return ScriptMappingPipeline:TrackJob(debugId) ~= nil
 end
 
-local function DeferScriptMappingUntilTransport(D,E,F,G)
-local H=G or D:GetDebugId()
-local I=c.jobs[H]
-if F~=c.generation or not I then return end
-if I.state=="mapped"or I.state=="failed"or I.state=="removed"then return end
+local function DeferScriptMappingUntilTransport(script, prepared, generation, knownDebugId)
+    local debugId = knownDebugId or script:GetDebugId()
+    local job = ScriptMappingPipeline.jobs[debugId]
+    if generation ~= ScriptMappingPipeline.generation or not job then return end
+    if job.state == "mapped" or job.state == "failed" or job.state == "removed" then return end
 
-c:SetJobState(I,"deferred")
-AttachScriptToMappingJob(I,D)
-I.prepared=E
+    ScriptMappingPipeline:SetJobState(job, "deferred")
+    AttachScriptToMappingJob(job, script)
+    job.prepared = prepared
 end
 
-local function RetryScriptMapping(D,E,F,G,H)
-local I=H or D:GetDebugId()
-local J=c.jobs[I]
-if F~=c.generation or not J then return end
-if J.state=="mapped"or J.state=="failed"or J.state=="removed"then return end
-if string.find(tostring(G),"Timed out",1,true)then
-l:Reduce()
+local function RetryScriptMapping(script, prepared, generation, errorMessage, knownDebugId)
+    local debugId = knownDebugId or script:GetDebugId()
+    local job = ScriptMappingPipeline.jobs[debugId]
+    if generation ~= ScriptMappingPipeline.generation or not job then return end
+    if job.state == "mapped" or job.state == "failed" or job.state == "removed" then return end
+    if string.find(tostring(errorMessage), "Timed out", 1, true) then
+        Concurrency:Reduce()
+    end
+
+    job.mappingAttempts = (job.mappingAttempts or 0) + 1
+    if job.mappingAttempts >= MappingMaxAttempts then
+        JobStatus:MarkFailed(debugId, errorMessage or "Failed to prepare or decompile script source.")
+        return
+    end
+
+    ScriptMappingPipeline:SetJobState(job, "queued")
+    AttachScriptToMappingJob(job, script)
+    job.prepared = prepared
+    local retryDelay = math.min(2 ^ math.max(0, job.mappingAttempts - 1), MappingRetryMaxSeconds)
+    task.delay(retryDelay, function()
+        if generation ~= ScriptMappingPipeline.generation or job.generation ~= generation then return end
+        if job.state ~= "queued" then return end
+        if not IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then
+            DeferScriptMappingUntilTransport(script, prepared, generation, debugId)
+            return
+        end
+
+        ScriptMappingPipeline.workers:QueueOperation(script, prepared, generation, debugId)
+    end)
 end
 
-J.mappingAttempts=(J.mappingAttempts or 0)+1
-if J.mappingAttempts>=z then
-m:MarkFailed(I,G or"Failed to prepare or decompile script source.")
-return
+local function QueueMappedScriptSource(script, source, scriptHash, generation, knownDebugId)
+    local debugId = knownDebugId or script:GetDebugId()
+    local job = ScriptMappingPipeline.jobs[debugId]
+    if not job then
+        TrackScriptForMapping(debugId)
+        job = ScriptMappingPipeline.jobs[debugId]
+    elseif job.state == "failed" then
+        TrackScriptForMapping(debugId)
+    elseif job.state == "mapped" or job.state == "awaiting_upload" or job.state == "removed" then
+        return false
+    end
+
+    local path = script:GetFullName()
+    AttachScriptToMappingJob(job, script)
+
+    ScriptMappingPipeline:SetJobState(job, "awaiting_upload")
+    EnqueueScriptSourceUpload({
+        kind = "source",
+        debugId = debugId,
+        path = path,
+        source = source,
+        scriptHash = scriptHash,
+        attempts = 0,
+        generation = generation,
+    })
+    return true
 end
 
-c:SetJobState(J,"queued")
-AttachScriptToMappingJob(J,D)
-J.prepared=E
-local K=math.min(2^math.max(0,J.mappingAttempts-1),A)
-task.delay(K,function()
-if F~=c.generation or J.generation~=F then return end
-if J.state~="queued"then return end
-if not r(c.clientId)then
-DeferScriptMappingUntilTransport(D,E,F,I)
-return
+local function MapScriptSource(script, prepared, generation, knownDebugId)
+    if generation ~= ScriptMappingPipeline.generation then return end
+
+    local debugId = knownDebugId or script:GetDebugId()
+    local job = ScriptMappingPipeline.jobs[debugId]
+    if not job or job.state ~= "queued" then return end
+    if not IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then
+        DeferScriptMappingUntilTransport(script, prepared, generation, debugId)
+        return
+    end
+    if not ScriptMappingPipeline:TryStartMapping(job) then return end
+
+    while ScriptMappingPipeline.upload.bytes >= UploadClient.UploadQueueMaxBytes do
+        if generation ~= ScriptMappingPipeline.generation then return end
+        if not IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then
+            DeferScriptMappingUntilTransport(script, prepared, generation, debugId)
+            return
+        end
+        task.wait(0.05)
+    end
+
+    AttachScriptToMappingJob(job, script)
+    local clientId = ScriptMappingPipeline.clientId
+    if not prepared then
+        local prepareError
+        prepared, prepareError = PrepareScriptForMapping(
+            script,
+            true,
+            generation,
+            clientId,
+            job.initialProviderId
+        )
+        if not prepared then
+            RetryScriptMapping(script, nil, generation, prepareError, debugId)
+            return
+        end
+    end
+    job.prepared = prepared
+    local source, errorMessage, scriptHash, usedPrepared = DecompileScriptSource(
+        script,
+        prepared,
+        generation,
+        clientId
+    )
+    job.prepared = usedPrepared
+    if not job.initialProviderId and usedPrepared then
+        job.initialProviderId = usedPrepared.initialProviderId
+    end
+    if not source then
+        RetryScriptMapping(script, usedPrepared, generation, errorMessage, debugId)
+        return
+    end
+    if generation ~= ScriptMappingPipeline.generation then return end
+    if ScriptMappingPipeline.jobs[debugId] ~= job then return end
+    if job.state == "mapped" or job.state == "failed" or job.state == "removed" then return end
+    job.mappingAttempts = 0
+    Concurrency:RecordSuccess()
+
+    QueueMappedScriptSource(script, source, scriptHash, generation, debugId)
 end
 
-c.workers:QueueOperation(D,E,F,I)
-end)
+HandleMappingWorkerError = function(errorMessage, script, prepared, generation, debugId)
+    if generation ~= ScriptMappingPipeline.generation or type(debugId) ~= "string" then return end
+    RetryScriptMapping(script, prepared, generation, tostring(errorMessage), debugId)
 end
 
-local function QueueMappedScriptSource(D,E,F,G,H)
-local I=H or D:GetDebugId()
-local J=c.jobs[I]
-if not J then
-TrackScriptForMapping(I)
-J=c.jobs[I]
-elseif J.state=="failed"then
-TrackScriptForMapping(I)
-elseif J.state=="mapped"or J.state=="awaiting_upload"or J.state=="removed"then
-return false
-end
+ScriptMappingPipeline.workers = WorkerPool.new({
+    MaxConcurrent = ScriptMappingWorkerCount,
+    MainCallback = MapScriptSource,
+    OnError = HandleMappingWorkerError,
+})
 
-local K=D:GetFullName()
-AttachScriptToMappingJob(J,D)
+local function GetScriptByDebugId(debugId)
+    local CachedInstance = ScriptMappingPipeline.instances[debugId]
+    if CachedInstance then
+        return CachedInstance
+    end
 
-c:SetJobState(J,"awaiting_upload")
-q{
-kind="source",
-debugId=I,
-path=K,
-source=E,
-scriptHash=F,
-attempts=0,
-generation=G,
-}
-return true
-end
+    for _, script in game:QueryDescendants("LuaSourceContainer") do
+        if script.ClassName == "Script" and script.RunContext ~= Enum.RunContext.Client then continue end
+        if script:GetDebugId() ~= debugId then continue end
+        
+        ScriptMappingPipeline.instances[debugId] = script
+        return script
+    end
 
-local function MapScriptSource(D,E,F,G)
-if F~=c.generation then return end
+    for _, script in getnilinstances() do
+        if not script:IsA("LuaSourceContainer") then continue end
 
-local H=G or D:GetDebugId()
-local I=c.jobs[H]
-if not I or I.state~="queued"then return end
-if not r(c.clientId)then
-DeferScriptMappingUntilTransport(D,E,F,H)
-return
-end
-if not c:TryStartMapping(I)then return end
+        if script.ClassName == "Script" and script.RunContext ~= Enum.RunContext.Client then continue end
+        if script:GetDebugId() ~= debugId then continue end
+        
+        ScriptMappingPipeline.instances[debugId] = script
+        return script
+    end
 
-while c.upload.bytes>=o.UploadQueueMaxBytes do
-if F~=c.generation then return end
-if not r(c.clientId)then
-DeferScriptMappingUntilTransport(D,E,F,H)
-return
-end
-task.wait(0.05)
-end
-
-AttachScriptToMappingJob(I,D)
-local J=c.clientId
-if not E then
-local K
-E,K=w(
-D,
-true,
-F,
-J,
-I.initialProviderId
-)
-if not E then
-RetryScriptMapping(D,nil,F,K,H)
-return
-end
-end
-I.prepared=E
-local K,L,M,N=t(
-D,
-E,
-F,
-J
-)
-I.prepared=N
-if not I.initialProviderId and N then
-I.initialProviderId=N.initialProviderId
-end
-if not K then
-RetryScriptMapping(D,N,F,L,H)
-return
-end
-if F~=c.generation then return end
-if c.jobs[H]~=I then return end
-if I.state=="mapped"or I.state=="failed"or I.state=="removed"then return end
-I.mappingAttempts=0
-l:RecordSuccess()
-
-QueueMappedScriptSource(D,K,M,F,H)
-end
-
-C=function(D,E,F,G,H)
-if G~=c.generation or type(H)~="string"then return end
-RetryScriptMapping(E,F,G,tostring(D),H)
-end
-
-c.workers=d.new{
-MaxConcurrent=k,
-MainCallback=MapScriptSource,
-OnError=C,
-}
-
-local function GetScriptByDebugId(D)
-local E=c.instances[D]
-if E then
-return E
-end
-
-for F,G in game:QueryDescendants"LuaSourceContainer"do
-if G.ClassName=="Script"and G.RunContext~=Enum.RunContext.Client then continue end
-if G:GetDebugId()~=D then continue end
-
-c.instances[D]=G
-return G
-end
-
-for F,G in j()do
-if not G:IsA"LuaSourceContainer"then continue end
-
-if G.ClassName=="Script"and G.RunContext~=Enum.RunContext.Client then continue end
-if G:GetDebugId()~=D then continue end
-
-c.instances[D]=G
-return G
-end
-
-return nil
+    return nil
 end
 
 local function RetryFailedScripts()
-if not r(c.clientId)then return end
+    if not IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then return end
 
-n:ProcessDue(function(D)
-local E=GetScriptByDebugId(D.debugId)
-if not E then
-n:Defer(D)
-return
-end
-if not n:Claim(D)then return end
+    FailedResync:ProcessDue(function(job)
+        local script = GetScriptByDebugId(job.debugId)
+        if not script then
+            FailedResync:Defer(job)
+            return
+        end
+        if not FailedResync:Claim(job) then return end
 
-AttachScriptToMappingJob(D,E)
-c.workers:QueueOperation(
-E,
-nil,
-D.generation,
-D.debugId
-)
-end,function(D,E)
-if D.state=="failed"then
-n:Defer(D)
-else
-m:MarkFailed(
-D.debugId,
-"Failed to run periodic resync: "..tostring(E)
-)
-end
-end)
+        AttachScriptToMappingJob(job, script)
+        ScriptMappingPipeline.workers:QueueOperation(
+            script,
+            nil,
+            job.generation,
+            job.debugId
+        )
+    end, function(job, handleError)
+            if job.state == "failed" then
+                FailedResync:Defer(job)
+            else
+                JobStatus:MarkFailed(
+                    job.debugId,
+                    "Failed to run periodic resync: " .. tostring(handleError)
+                )
+            end
+    end)
 end
 
 local function StartFailedScriptResync()
-n:Start(RetryFailedScripts)
+    FailedResync:Start(RetryFailedScripts)
 end
 
-local function IsCandidateScriptForMapping(D)
-local E=(
-D.ClassName=="Script"and(
-D.RunContext==Enum.RunContext.Server or
-D.RunContext==Enum.RunContext.Legacy
-)
-)
-if E then return false end
+local function IsCandidateScriptForMapping(script)
+    local IsServerScript = (
+        script.ClassName == "Script" and (
+            script.RunContext == Enum.RunContext.Server or
+            script.RunContext == Enum.RunContext.Legacy
+        )
+    )
+    if IsServerScript then return false end
 
-local F=(
-D.RobloxLocked or
-D:IsDescendantOf(g)or
-D:IsDescendantOf(h)or
-D:IsDescendantOf(i)
-)
-if F then return false end
+    local IsRobloxScript = (
+        script.RobloxLocked or
+        script:IsDescendantOf(CoreGui) or
+        script:IsDescendantOf(CorePackages) or
+        script:IsDescendantOf(ScriptContext)
+    )
+    if IsRobloxScript then return false end
 
-local G=D:GetDebugId()
-if c.jobs[G]then return false end
+    local debugId = script:GetDebugId()
+    if ScriptMappingPipeline.jobs[debugId] then return false end
 
-return true
+    return true
 end
 
-local function QueueScriptForMapping(D,E)
-local F=D:GetDebugId()
-if not TrackScriptForMapping(F)then return end
-AttachScriptToMappingJob(c.jobs[F],D)
+local function QueueScriptForMapping(script, prepared)
+    local debugId = script:GetDebugId()
+    if not TrackScriptForMapping(debugId) then return end
+    AttachScriptToMappingJob(ScriptMappingPipeline.jobs[debugId], script)
 
-m:Publish()
-local G=c.generation
-if r(c.clientId)then
-c.workers:QueueOperation(D,E,G,F)
-else
-DeferScriptMappingUntilTransport(D,E,G,F)
-end
+    JobStatus:Publish()
+    local generation = ScriptMappingPipeline.generation
+    if IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then
+        ScriptMappingPipeline.workers:QueueOperation(script, prepared, generation, debugId)
+    else
+        DeferScriptMappingUntilTransport(script, prepared, generation, debugId)
+    end
 end
 
 local function ResumeDeferredScriptMappings()
-if not r(c.clientId)then return end
+    if not IsScriptMappingTransportReady(ScriptMappingPipeline.clientId) then return end
 
-for D,E in c.jobs do
-if E.generation==c.generation and E.state=="deferred"then
-c:SetJobState(E,"queued")
-c.workers:QueueOperation(E.script,E.prepared,E.generation,D)
-end
-end
-end
-
-local function StartScriptMapping(D)
-if not r(D)then return end
-
-c.clientId=D
-x(true,c.generation,D)
-
-if not c.descendantConnection then
-c.descendantConnection=game.DescendantAdded:Connect(function(E)
-if not E:IsA"LuaSourceContainer"then
-return
+    for debugId, job in ScriptMappingPipeline.jobs do
+        if job.generation == ScriptMappingPipeline.generation and job.state == "deferred" then
+            ScriptMappingPipeline:SetJobState(job, "queued")
+            ScriptMappingPipeline.workers:QueueOperation(job.script, job.prepared, job.generation, debugId)
+        end
+    end
 end
 
-if not IsCandidateScriptForMapping(E)then return end
-QueueScriptForMapping(E)
-end)
+local function StartScriptMapping(clientId)
+    if not IsScriptMappingTransportReady(clientId) then return end
+
+    ScriptMappingPipeline.clientId = clientId
+    RefreshDecompilerPlan(true, ScriptMappingPipeline.generation, clientId)
+
+    if not ScriptMappingPipeline.descendantConnection then
+        ScriptMappingPipeline.descendantConnection = game.DescendantAdded:Connect(function(script)
+            if not script:IsA("LuaSourceContainer") then
+                return
+            end
+
+            if not IsCandidateScriptForMapping(script) then return end
+            QueueScriptForMapping(script)
+        end)
+    end
+
+    if ScriptMappingPipeline.initialScanRunning or ScriptMappingPipeline.initialScanFinished then return end
+    ScriptMappingPipeline.initialScanRunning = true
+    local generation = ScriptMappingPipeline.generation
+
+    --// Map script sources \\--
+    task.spawn(function()
+        local ScriptsToQueue = {}
+        local scanCompleted = false
+        local success, scanError = pcall(function()
+            local CategoriesToMap = {
+                game:QueryDescendants("LuaSourceContainer"),
+                getnilinstances()
+            }
+            local seenDebugIds = {}
+
+            for _, category in CategoriesToMap do
+                for _, script in category do
+                    if generation ~= ScriptMappingPipeline.generation then return end
+                    local candidateOk, debugId = pcall(function()
+                        if not script:IsA("LuaSourceContainer") then return nil end
+                        if not IsCandidateScriptForMapping(script) then return nil end
+                        return script:GetDebugId()
+                    end)
+                    if not candidateOk then
+                        continue
+                    end
+                    if not debugId then continue end
+                    if seenDebugIds[debugId] then continue end
+                    seenDebugIds[debugId] = true
+                    if not TrackScriptForMapping(debugId) then continue end
+                    AttachScriptToMappingJob(ScriptMappingPipeline.jobs[debugId], script)
+                    table.insert(ScriptsToQueue, { script = script, debugId = debugId })
+                end
+            end
+
+            JobStatus:Publish()
+
+            local hashesToFetch = {}
+            local scriptsToDispatch = {}
+            local function flushPreparedScripts()
+                FetchCachedScriptSources(clientId, hashesToFetch)
+                for _, item in scriptsToDispatch do
+                    if generation ~= ScriptMappingPipeline.generation then return end
+                    if IsScriptMappingTransportReady(clientId) then
+                        ScriptMappingPipeline.workers:QueueOperation(item.script, nil, generation, item.debugId)
+                    else
+                        DeferScriptMappingUntilTransport(item.script, nil, generation, item.debugId)
+                    end
+                end
+                table.clear(hashesToFetch)
+                table.clear(scriptsToDispatch)
+            end
+
+            for idx, item in ScriptsToQueue do
+                if generation ~= ScriptMappingPipeline.generation then return end
+                local scriptHash = GetScriptHashForInstance(item.script)
+                if scriptHash then table.insert(hashesToFetch, scriptHash) end
+                table.insert(scriptsToDispatch, item)
+
+                if #scriptsToDispatch >= SourceCacheLookupBatchMax then
+                    flushPreparedScripts()
+                end
+                if idx % 250 == 0 then task.wait() end
+            end
+            flushPreparedScripts()
+
+            scanCompleted = true
+        end)
+
+        if generation ~= ScriptMappingPipeline.generation then return end
+        ScriptMappingPipeline.initialScanRunning = false
+        if success and scanCompleted then
+            ScriptMappingPipeline.initialScanFinished = true
+            ScriptMappingPipeline.stateVersion += 1
+            PublishCurrentMappingStatus()
+            return
+        end
+
+        for _, item in ScriptsToQueue do
+            local job = ScriptMappingPipeline.jobs[item.debugId]
+            if ScriptMappingPipeline:CanDeferScanJob(job, generation) then
+                local deferredOk, deferredError = pcall(
+                    DeferScriptMappingUntilTransport,
+                    item.script,
+                    job.prepared,
+                    generation,
+                    item.debugId
+                )
+                if not deferredOk then
+                    local retryOk, retryError = pcall(
+                        RetryScriptMapping,
+                        item.script,
+                        job.prepared,
+                        generation,
+                        tostring(deferredError),
+                        item.debugId
+                    )
+                    if not retryOk then
+                        JobStatus:MarkFailed(
+                            item.debugId,
+                            "Scan recovery failed: " .. tostring(retryError),
+                            false
+                        )
+                    end
+                end
+            end
+        end
+        task.delay(1, function()
+            ResumeDeferredScriptMappings()
+            StartScriptMapping(clientId)
+        end)
+    end)
 end
 
-if c.initialScanRunning or c.initialScanFinished then return end
-c.initialScanRunning=true
-local E=c.generation
+local function ResetScriptMappingState(clientId)
+    local previousDescendantConnection = ScriptMappingPipeline.descendantConnection
+    local nextGeneration = ScriptMappingPipeline.generation + 1
+    local session = UploadSession.new(
+        GenerateSessionGuid(),
+        DateTime.now().UnixTimestampMillis,
+        nextGeneration
+    )
+    ScriptMappingPipeline:Reset(clientId, session)
+    ResetDecompilerClient()
 
+    if previousDescendantConnection then
+        previousDescendantConnection:Disconnect()
+        ScriptMappingPipeline.descendantConnection = nil
+    end
 
-task.spawn(function()
-local F={}
-local G=false local
-H=pcall(function()
-local H={
-game:QueryDescendants"LuaSourceContainer",
-j()
-}
-local I={}
+    if ScriptMappingPipeline.workers then
+        ScriptMappingPipeline.workers:SetMaxConcurrent(ScriptMappingPipeline.currentWorkers)
+        ScriptMappingPipeline.workers:Reset()
+    end
 
-for J,K in H do
-for L,M in K do
-if E~=c.generation then return end
-local N,O=pcall(function()
-if not M:IsA"LuaSourceContainer"then return nil end
-if not IsCandidateScriptForMapping(M)then return nil end
-return M:GetDebugId()
-end)
-if not N then
-continue
-end
-if not O then continue end
-if I[O]then continue end
-I[O]=true
-if not TrackScriptForMapping(O)then continue end
-AttachScriptToMappingJob(c.jobs[O],M)
-table.insert(F,{script=M,debugId=O})
-end
+    ResetScriptSourceUploadQueue()
 end
 
-m:Publish()
-
-local J={}
-local K={}
-local function flushPreparedScripts()
-u(D,J)
-for L,M in K do
-if E~=c.generation then return end
-if r(D)then
-c.workers:QueueOperation(M.script,nil,E,M.debugId)
-else
-DeferScriptMappingUntilTransport(M.script,nil,E,M.debugId)
-end
-end
-table.clear(J)
-table.clear(K)
-end
-
-for L,M in F do
-if E~=c.generation then return end
-local N=v(M.script)
-if N then table.insert(J,N)end
-table.insert(K,M)
-
-if#K>=B then
-flushPreparedScripts()
-end
-if L%250==0 then task.wait()end
-end
-flushPreparedScripts()
-
-G=true
-end)
-
-if E~=c.generation then return end
-c.initialScanRunning=false
-if H and G then
-c.initialScanFinished=true
-c.stateVersion+=1
-PublishCurrentMappingStatus()
-return
-end
-
-for I,J in F do
-local K=c.jobs[J.debugId]
-if c:CanDeferScanJob(K,E)then
-local L,M=pcall(
-DeferScriptMappingUntilTransport,
-J.script,
-K.prepared,
-E,
-J.debugId
-)
-if not L then
-local N,O=pcall(
-RetryScriptMapping,
-J.script,
-K.prepared,
-E,
-tostring(M),
-J.debugId
-)
-if not N then
-m:MarkFailed(
-J.debugId,
-"Scan recovery failed: "..tostring(O),
-false
-)
-end
-end
-end
-end
-task.delay(1,function()
-ResumeDeferredScriptMappings()
-StartScriptMapping(D)
-end)
-end)
-end
-
-local function ResetScriptMappingState(D)
-local E=c.descendantConnection
-local F=c.generation+1
-local G=e.new(
-f(),
-DateTime.now().UnixTimestampMillis,
-F
-)
-c:Reset(D,G)
-y()
-
-if E then
-E:Disconnect()
-c.descendantConnection=nil
-end
-
-if c.workers then
-c.workers:SetMaxConcurrent(c.currentWorkers)
-c.workers:Reset()
-end
-
-s()
-end
-
-return{
-DecompileScriptSource=t,
-GetScriptByDebugId=GetScriptByDebugId,
-QueueMappedScriptSource=QueueMappedScriptSource,
-ResetScriptMappingState=ResetScriptMappingState,
-ResumeDeferredScriptMappings=ResumeDeferredScriptMappings,
-StartFailedScriptResync=StartFailedScriptResync,
-StartScriptMapping=StartScriptMapping,
-}
-end end function a.l():typeof(__modImpl())local b=a.cache.l if not b then b={c=__modImpl()}a.cache.l=b end return b.c end end do local function __modImpl()
-
-return function(b,c)
-local d=b.LogService
-
-c:BindToType("execute",function(e)
-task.defer(function()
-setthreadidentity(8)
-loadstring(e.source)()
-end)
-end)
-
-c:BindToTypeRaw("get-console-output",function(e)
-local f=math.max(1,math.min(tonumber(e.limit)or 20,200))
-local g=e.logsOrder or"NewestFirst"
-local h=e.filter
-local i=typeof(h)=="string"and h~=""
-local j=e.summaryOnly==true
-
-local k=d:GetLogHistory()
-local l={}
-local m=0
-local n={}
-
-local function matchesFilter(o)
-if not i then return true end
-return string.find(o.message,h,1,true)~=nil
-end
-
-local o=500
-local function formatLogMessage(p)
-local q=tostring(p or"")
-if#q>o then
-q=string.sub(q,1,o)
-.."…(+"..(#q-o).." chars omitted)"
-end
-return q
-end
-
-if g=="NewestFirst"then
-for p=#k,1,-1 do
-local q=k[p]
-if not matchesFilter(q)then continue end
-
-m+=1
-local r=q.messageType and q.messageType.Name or"Unknown"
-n[r]=(n[r]or 0)+1
-if#l<f then
-table.insert(l,q)
-end
-end
-else
-for p,q in k do
-if not matchesFilter(q)then continue end
-
-m+=1
-local r=q.messageType and q.messageType.Name or"Unknown"
-n[r]=(n[r]or 0)+1
-if#l<f then
-table.insert(l,q)
-end
-end
-end
-
-local p={}
-if j then
-table.insert(p,string.format("Matched %d logs.",m))
-for q,r in n do
-table.insert(p,string.format("%s: %d",q,r))
-end
-return table.concat(p,"\n")
-end
-
-table.insert(p,string.format("Displaying %d/%d logs:",#l,m))
-
-for q,r in l do
-table.insert(p,string.format(
-"[%s t=%s] %s",
-r.messageType.Name,tostring(r.timestamp),
-formatLogMessage(r.message)
-))
-end
-
-return table.concat(p,"\n")
-end)
-
-c:BindToType("get-data-by-code",function(e)
-setthreadidentity(8)
-local f=table.pack(loadstring(e.source)())
-
-return f
-end)
-end end function a.m():typeof(__modImpl())local b=a.cache.m if not b then b={c=__modImpl()}a.cache.m=b end return b.c end end do local function __modImpl()
-
-return function(b,c)
-local d=b.ScriptMappingPipeline
-local e=b.GetScriptByDebugId
-local f=b.DecompileScriptSource
-local g=b.QueueMappedScriptSource
-
-c:BindToTypeRaw("get-script-content",function(h)
-local i
-local j
-
-
-if h.debugId then
-j=e(h.debugId)
-assert(j,"No live script instance found for ScriptProxy with DebugId: "..tostring(h.debugId))
-else
-setthreadidentity(8)
-j=loadstring(h.source)()
-
-assert(typeof(j)=="Instance","Script instance is not an instance.")
-assert(j:IsA"LuaSourceContainer","Script instance is not a LuaSourceContainer (Script, LocalScript, or ModuleScript).")
-assert(not(
-j.ClassName=="Script"and
-j.RunContext~=Enum.RunContext.Client
-),"Script instance is a server-only Script.")
-end
-
-local k
-i,_,k=f(
-j,
-nil,
-d.generation,
-d.clientId
-)
-assert(i,"Failed to decompile script.")
-
-local l=j:GetDebugId()
-local m=d.jobs[l]
-if d.clientId and(not m or m.state~="mapped")then
-g(
-j,
-i,
-k,
-d.generation,
-l
-)
-end
-
-
-local n={}
-local o=1
-local p=#i
-while o<=p do
-local q=i:find("\n",o,true)
-if q then
-table.insert(n,i:sub(o,q-1))
-o=q+1
-else
-table.insert(n,i:sub(o))
-break
-end
-end
-
-local q=#n
-local r=math.max(1,math.min(tonumber(h.maxLines)or 200,2000))
-local s=h.startLine and math.max(1,math.min(h.startLine,q))or 1
-local t=h.endLine and math.max(s,math.min(h.endLine,q))or q
-local u=math.min(t,s+r-1)
-
-local v={}
-for w=s,u do
-table.insert(v,n[w])
-end
-
-local w=""
-if u<t then
-w="\n-- Output truncated to "..r.." lines. Rerun with startLine="..(u+1).." or a tighter range to continue."
-end
-
-return"-- Lines "..s.."-"..u.." of "..q.."\n"..table.concat(v,"\n")..w
-end)
-end end function a.n():typeof(__modImpl())local b=a.cache.n if not b then b={c=__modImpl()}a.cache.n=b end return b.c end end do local function __modImpl()
-
-return function(b,c)
-local d=b.MarketplaceService
-local e=b.RobloxReplicatedStorage
-
-c:BindToType("search-instances",function(f)
-local g=loadstring("return "..f.root)()
-local h=g:QueryDescendants(f.selector)
-
-local i=math.max(1,math.min(tonumber(f.limit)or 20,100))
-local j={}
-
-for k,l in h do
-if k>i then break end
-
-local m=l.Name
-pcall(function()m=l:GetFullName()end)
-
-table.insert(j,{
-Name=l.Name,
-ClassName=l.ClassName,
-Path=m,
-DebugId=l:GetDebugId()
-})
-end
-
-return{
-count=#h,
-limited=#h>i,
-results=j
-}
-end)
-
-c:BindToType("get-game-info",function(f)
-local g=d:GetProductInfo(game.PlaceId)
-
-local h={
-PlaceId=game.PlaceId,
-GameId=game.GameId,
-PlaceVersion=game.PlaceVersion,
-PlaceName=g.Name,
-Creator=g.Creator.Name,
-CreatorType=tostring(g.Creator.CreatorType),
-CreatorId=g.Creator.CreatorTargetId,
-JobId=game.JobId,
-ServerType=e.GetServerType:InvokeServer()
-}
-
-
-
-if f.includeDescription==true then
-h.PlaceDescription=g.Description
-end
-
-return h
-end)
-
-c:BindToType("get-descendants-tree",function(f)
-local g=loadstring("return "..f.root)()
-assert(typeof(g)=="Instance","Root path did not resolve to a valid Instance.")
-
-local h=math.max(0,math.min(tonumber(f.maxDepth)or 2,5))
-local i=math.max(1,math.min(tonumber(f.maxChildren)or 20,30))
-local j=f.classFilter or""
-local k=j~=""
-local l=f.summaryOnly==true
-local m=300
-local n=m
-local o=false
-
-if l then
-local p={}
-local q=0
-local r=0
-
-local function walk(s,t)
-if t>h then
-return
-end
-
-for u,v in s:GetChildren()do
-q+=1
-if not k or v:IsA(j)then
-r+=1
-p[v.ClassName]=(p[v.ClassName]or 0)+1
-end
-if t<h then
-walk(v,t+1)
-end
-end
-end
-
-walk(g,1)
-
-return{
-Root={
-Name=g.Name,
-ClassName=g.ClassName,
-ChildCount=#g:GetChildren(),
-},
-MaxDepth=h,
-ClassFilter=if k then j else nil,
-VisitedDescendants=q,
-MatchedDescendants=r,
-ClassCounts=p,
+return {
+    DecompileScriptSource = DecompileScriptSource,
+    GetScriptByDebugId = GetScriptByDebugId,
+    QueueMappedScriptSource = QueueMappedScriptSource,
+    ResetScriptMappingState = ResetScriptMappingState,
+    ResumeDeferredScriptMappings = ResumeDeferredScriptMappings,
+    StartFailedScriptResync = StartFailedScriptResync,
+    StartScriptMapping = StartScriptMapping,
 }
 end
 
-local function buildTree(p,q)
-if q>h then
-return nil
+        end
+        function __MCP_CONNECTOR_MODULES.m12()
+            local v = __MCP_CONNECTOR_MODULES.cache.m12
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m12 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/utils/auto-rejoin.luau
+    do
+        local function __modImpl()
+local AutoRejoin = {}
+
+local function DefaultGetGenv()
+    if type(getgenv) == "function" then
+        local ok, env = pcall(getgenv)
+        if ok and type(env) == "table" then
+            return env
+        end
+    end
+    return nil
 end
 
-local r=p:GetChildren()
-local s={}
-local t=0
-local u=#r
-
-for v,w in r do
-if t>=i then break end
-if n<=0 then
-o=true
-break
+local function ResolveQueueOnTeleport()
+    if type(queue_on_teleport) == "function" then
+        return queue_on_teleport
+    end
+    if type(queueonteleport) == "function" then
+        return queueonteleport
+    end
+    if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then
+        return syn.queue_on_teleport
+    end
+    return nil
 end
 
-if k and not w:IsA(j)then
-
-
-if q<h then
-local x=buildTree(w,q+1)
-if x and x.Children and#x.Children>0 then
-table.insert(s,x)
-t+=1
-end
-end
-continue
+local function NormalizeBridgeHost(bridgeUrl)
+    local raw = tostring(bridgeUrl or "localhost:16384")
+    raw = string.gsub(raw, "^https?://", "")
+    raw = string.gsub(raw, "^wss?://", "")
+    raw = string.gsub(raw, "/+$", "")
+    return raw
 end
 
-n-=1
+local function NormalizeBridgeHttpUrl(bridgeUrl)
+    local raw = tostring(bridgeUrl or "localhost:16384")
+    if string.match(raw, "^wss://") then
+        return "https://" .. (string.gsub(string.gsub(raw, "^wss://", ""), "/+$", ""))
+    end
+    if string.match(raw, "^ws://") then
+        return "http://" .. (string.gsub(string.gsub(raw, "^ws://", ""), "/+$", ""))
+    end
+    if string.match(raw, "^https?://") then
+        return (string.gsub(raw, "/+$", ""))
+    end
+    return "http://" .. (string.gsub(raw, "/+$", ""))
+end
 
-local x={
-Name=w.Name,
-ClassName=w.ClassName,
-ChildCount=#w:GetChildren()
+function AutoRejoin.BuildQueueScript(bridgeUrl)
+    local rawHost = NormalizeBridgeHost(bridgeUrl)
+    local scriptUrl = NormalizeBridgeHttpUrl(bridgeUrl) .. "/script.luau"
+    return string.format(
+        "if not game:IsLoaded() then game.Loaded:Wait() end; getgenv().BridgeURL = %q; getgenv().bridgeurl = %q; loadstring(game:HttpGet(%q))()",
+        rawHost,
+        rawHost,
+        scriptUrl
+    )
+end
+
+function AutoRejoin.new(options)
+    options = options or {}
+
+    local TeleportService = options.TeleportService
+    local GuiService = options.GuiService
+    local CoreGui = options.CoreGui
+    local Players = options.Players
+    local GameRef = options.Game or game
+    local TaskLib = options.TaskLibrary or task
+    local ClockFn = options.Clock or os.clock
+    local GetEnv = options.GetGenv or DefaultGetGenv
+    local QueueFn = options.QueueOnTeleport or ResolveQueueOnTeleport()
+    local BridgeURL = options.BridgeURL or "localhost:16384"
+    local MaxRetries = math.max(1, math.floor(tonumber(options.MaxRetries) or 3))
+    local DefaultKickDelay = tonumber(options.DefaultKickDelay) or 1.5
+    local InitFailWindow = tonumber(options.InitFailWindow) or 8
+
+    local env = GetEnv()
+    local enabled = true
+    if env and env.MCP_AutoRejoin == false then
+        enabled = false
+    end
+
+    local state = {
+        rejoining = false,
+        attempts = 0,
+        lastReason = nil,
+        lastError = nil,
+        queuedTeleport = false,
+    }
+
+    local connections = {}
+    local destroyed = false
+
+    local function trackConn(conn)
+        if conn then
+            table.insert(connections, conn)
+        end
+        return conn
+    end
+
+    local controller = {}
+
+    function controller.getAutoRejoin()
+        local currentEnv = GetEnv()
+        if currentEnv and currentEnv.MCP_AutoRejoin ~= nil then
+            enabled = (currentEnv.MCP_AutoRejoin ~= false)
+        end
+        return enabled
+    end
+
+    function controller.setAutoRejoin(value)
+        enabled = (value == true)
+        local currentEnv = GetEnv()
+        if currentEnv then
+            currentEnv.MCP_AutoRejoin = enabled
+        end
+        return enabled
+    end
+
+    function controller.getStatus()
+        return {
+            autoRejoin = controller.getAutoRejoin(),
+            rejoining = state.rejoining,
+            attempts = state.attempts,
+            lastReason = state.lastReason,
+            lastError = state.lastError,
+            queuedTeleport = state.queuedTeleport,
+        }
+    end
+
+    local function queueConnectorReload()
+        if type(QueueFn) ~= "function" then
+            return false
+        end
+        local currentEnv = GetEnv()
+        local activeBridge = (currentEnv and (currentEnv.BridgeURL or currentEnv.bridgeurl)) or BridgeURL
+        local code = AutoRejoin.BuildQueueScript(activeBridge)
+        local ok = pcall(QueueFn, code)
+        state.queuedTeleport = ok
+        return ok
+    end
+
+    local function attemptTeleport(sameServer)
+        if not TeleportService or not Players then
+            return false, "TeleportService or Players unavailable"
+        end
+        local localPlayer = Players.LocalPlayer
+        if not localPlayer then
+            return false, "LocalPlayer unavailable"
+        end
+
+        local placeId = GameRef and GameRef.PlaceId
+        local jobId = GameRef and GameRef.JobId
+        if not placeId then
+            return false, "PlaceId unavailable"
+        end
+        if sameServer and type(jobId) == "string" and jobId ~= "" then
+            return pcall(function()
+                TeleportService:TeleportToPlaceInstance(placeId, jobId, localPlayer)
+            end)
+        end
+        return pcall(function()
+            TeleportService:Teleport(placeId, localPlayer)
+        end)
+    end
+
+    function controller.triggerRejoin(triggerOptions)
+        if destroyed then
+            return false, "AutoRejoin destroyed"
+        end
+        if state.rejoining then
+            return false, "Rejoin already in progress"
+        end
+
+        triggerOptions = triggerOptions or {}
+        local reason = tostring(triggerOptions.reason or "Disconnect/Kick detected")
+        local sameServer = triggerOptions.sameServer == true
+        local delaySeconds = tonumber(triggerOptions.delaySeconds)
+        if delaySeconds == nil then
+            delaySeconds = DefaultKickDelay
+        end
+        delaySeconds = math.max(0, delaySeconds)
+
+        state.rejoining = true
+        state.attempts = 0
+        state.lastReason = reason
+        state.lastError = nil
+
+        queueConnectorReload()
+
+        TaskLib.spawn(function()
+            if delaySeconds > 0 then
+                TaskLib.wait(delaySeconds)
+            end
+            if destroyed then
+                state.rejoining = false
+                return
+            end
+
+            local retryPending = false
+            local initFailedConn = nil
+            local function disconnectInitFailed()
+                if initFailedConn then
+                    pcall(function() initFailedConn:Disconnect() end)
+                    initFailedConn = nil
+                end
+            end
+
+            if TeleportService and TeleportService.TeleportInitFailed then
+                initFailedConn = TeleportService.TeleportInitFailed:Connect(function(_player, teleportResult, errorMessage)
+                    state.lastError = tostring(teleportResult) .. ": " .. tostring(errorMessage or "")
+                    if state.attempts < MaxRetries and not destroyed then
+                        retryPending = true
+                    else
+                        disconnectInitFailed()
+                        state.rejoining = false
+                    end
+                end)
+            end
+
+            while not destroyed and state.rejoining and state.attempts < MaxRetries do
+                state.attempts += 1
+                retryPending = false
+                local ok, err = attemptTeleport(sameServer)
+                if not ok then
+                    state.lastError = tostring(err)
+                    if state.attempts < MaxRetries then
+                        TaskLib.wait(1.5 * state.attempts)
+                    else
+                        break
+                    end
+                else
+                    local waitDeadline = ClockFn() + InitFailWindow
+                    while not destroyed and not retryPending and ClockFn() < waitDeadline do
+                        TaskLib.wait(0.2)
+                    end
+                    if retryPending and state.attempts < MaxRetries then
+                        TaskLib.wait(1.5 * state.attempts)
+                    else
+                        break
+                    end
+                end
+            end
+
+            disconnectInitFailed()
+            state.rejoining = false
+        end)
+
+        return true
+    end
+
+    local function checkErrorPrompt(prompt)
+        if not prompt or prompt.Name ~= "ErrorPrompt" then
+            return
+        end
+        local function onVisibleChanged()
+            if prompt.Visible and controller.getAutoRejoin() then
+                controller.triggerRejoin({ reason = "RobloxPromptGui.ErrorPrompt" })
+            end
+        end
+        if prompt.GetPropertyChangedSignal then
+            trackConn(prompt:GetPropertyChangedSignal("Visible"):Connect(onVisibleChanged))
+        end
+        onVisibleChanged()
+    end
+
+    local function watchPromptOverlay(overlay)
+        if not overlay or overlay.Name ~= "promptOverlay" then
+            return
+        end
+        local existing = overlay:FindFirstChild("ErrorPrompt")
+        if existing then
+            checkErrorPrompt(existing)
+        end
+        trackConn(overlay.ChildAdded:Connect(function(child)
+            checkErrorPrompt(child)
+        end))
+    end
+
+    local function watchPromptGui(promptGui)
+        if not promptGui or promptGui.Name ~= "RobloxPromptGui" then
+            return
+        end
+        local existing = promptGui:FindFirstChild("promptOverlay")
+        if existing then
+            watchPromptOverlay(existing)
+        end
+        trackConn(promptGui.ChildAdded:Connect(function(child)
+            watchPromptOverlay(child)
+        end))
+    end
+
+    if GuiService and GuiService.ErrorMessageChanged then
+        trackConn(GuiService.ErrorMessageChanged:Connect(function(newMsg)
+            local msg = newMsg
+            if (msg == nil or msg == "") and GuiService.GetErrorMessage then
+                local ok, current = pcall(function() return GuiService:GetErrorMessage() end)
+                if ok then msg = current end
+            end
+            if type(msg) == "string" and msg ~= "" and controller.getAutoRejoin() then
+                controller.triggerRejoin({ reason = "GuiService.ErrorMessageChanged: " .. msg })
+            end
+        end))
+    end
+
+    if CoreGui then
+        local promptGui = CoreGui:FindFirstChild("RobloxPromptGui")
+        if promptGui then
+            watchPromptGui(promptGui)
+        end
+        trackConn(CoreGui.ChildAdded:Connect(function(child)
+            watchPromptGui(child)
+        end))
+    end
+
+    function controller.destroy()
+        destroyed = true
+        for _, conn in ipairs(connections) do
+            pcall(function() conn:Disconnect() end)
+        end
+        table.clear(connections)
+    end
+
+    return controller
+end
+
+return AutoRejoin
+
+        end
+        function __MCP_CONNECTOR_MODULES.m13()
+            local v = __MCP_CONNECTOR_MODULES.cache.m13
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m13 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/handlers/core.luau
+    do
+        local function __modImpl()
+return function(context, Bridge)
+local LogService = context.LogService
+local AutoRejoin = context.AutoRejoin
+
+    Bridge:BindToType("execute", function(data)
+        task.defer(function()
+            setthreadidentity(8)
+            loadstring(data.source)()
+        end)
+    end)
+
+    Bridge:BindToTypeRaw("get-console-output", function(data)
+        local limit = math.max(1, math.min(tonumber(data.limit) or 20, 200))
+        local logsOrder = data.logsOrder or "NewestFirst"
+        local filter = data.filter
+        local hasFilter = typeof(filter) == "string" and filter ~= ""
+        local summaryOnly = data.summaryOnly == true
+
+        local logs = LogService:GetLogHistory()
+        local results = {}
+        local matchedCount = 0
+        local countsByLevel = {}
+
+        local function matchesFilter(logEntry)
+            if not hasFilter then return true end
+            return string.find(logEntry.message, filter, 1, true) ~= nil
+        end
+
+        local MAX_LOG_MESSAGE_CHARS = 500
+        local function formatLogMessage(message)
+            local output = tostring(message or "")
+            if #output > MAX_LOG_MESSAGE_CHARS then
+                output = string.sub(output, 1, MAX_LOG_MESSAGE_CHARS)
+                    .. "…(+" .. (#output - MAX_LOG_MESSAGE_CHARS) .. " chars omitted)"
+            end
+            return output
+        end
+
+        if logsOrder == "NewestFirst" then
+            for i = #logs, 1, -1 do
+                local logEntry = logs[i]
+                if not matchesFilter(logEntry) then continue end
+                
+                matchedCount += 1
+                local levelName = logEntry.messageType and logEntry.messageType.Name or "Unknown"
+                countsByLevel[levelName] = (countsByLevel[levelName] or 0) + 1
+                if #results < limit then
+                    table.insert(results, logEntry)
+                end
+            end
+        else
+            for _, logEntry in logs do
+                if not matchesFilter(logEntry) then continue end
+                
+                matchedCount += 1
+                local levelName = logEntry.messageType and logEntry.messageType.Name or "Unknown"
+                countsByLevel[levelName] = (countsByLevel[levelName] or 0) + 1
+                if #results < limit then
+                    table.insert(results, logEntry)
+                end
+            end
+        end
+
+        local outputLines = {}
+        if summaryOnly then
+            table.insert(outputLines, string.format("Matched %d logs.", matchedCount))
+            for levelName, count in countsByLevel do
+                table.insert(outputLines, string.format("%s: %d", levelName, count))
+            end
+            return table.concat(outputLines, "\n")
+        end
+
+        table.insert(outputLines, string.format("Displaying %d/%d logs:", #results, matchedCount))
+
+        for _, logEntry in results do
+            table.insert(outputLines, string.format(
+                "[%s t=%s] %s",
+                logEntry.messageType.Name, tostring(logEntry.timestamp),
+                formatLogMessage(logEntry.message)
+            ))
+        end
+
+        return table.concat(outputLines, "\n")
+    end)
+
+    Bridge:BindToType("get-data-by-code", function(data)
+        setthreadidentity(8)
+        local dataOutput = table.pack(loadstring(data.source)())
+
+        return dataOutput
+    end)
+
+    Bridge:BindToType("rejoin-game", function(data)
+        assert(AutoRejoin ~= nil, "AutoRejoin module is not available.")
+        local action = type(data) == "table" and data.action or "rejoin"
+        if action == "status" then
+            return AutoRejoin.getStatus()
+        elseif action == "enable" then
+            AutoRejoin.setAutoRejoin(true)
+            return AutoRejoin.getStatus()
+        elseif action == "disable" then
+            AutoRejoin.setAutoRejoin(false)
+            return AutoRejoin.getStatus()
+        elseif action == "rejoin" then
+            local sameServer = type(data) == "table" and data.sameServer == true
+            local delaySeconds = type(data) == "table" and tonumber(data.delaySeconds) or nil
+            local started, reason = AutoRejoin.triggerRejoin({
+                reason = "Manual MCP rejoin-game",
+                sameServer = sameServer,
+                delaySeconds = delaySeconds or 0.5,
+            })
+            assert(started, reason or "Failed to start rejoin.")
+            return {
+                status = "rejoining",
+                sameServer = sameServer,
+                autoRejoin = AutoRejoin.getAutoRejoin(),
+            }
+        end
+        error("Unknown rejoin-game action: " .. tostring(action))
+    end)
+end
+
+        end
+        function __MCP_CONNECTOR_MODULES.m14()
+            local v = __MCP_CONNECTOR_MODULES.cache.m14
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m14 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/handlers/scripts.luau
+    do
+        local function __modImpl()
+return function(context, Bridge)
+local ScriptMappingPipeline = context.ScriptMappingPipeline
+local GetScriptByDebugId = context.GetScriptByDebugId
+local DecompileScriptSource = context.DecompileScriptSource
+local QueueMappedScriptSource = context.QueueMappedScriptSource
+
+    Bridge:BindToTypeRaw("get-script-content", function(data)
+        local source
+        local scriptInstance
+
+        --// Handle GC'd script proxies: debugId is passed directly, skip loadstring \\--
+        if data.debugId then
+            scriptInstance = GetScriptByDebugId(data.debugId)
+            assert(scriptInstance, "No live script instance found for ScriptProxy with DebugId: " .. tostring(data.debugId))
+        else
+            setthreadidentity(8)
+            scriptInstance = loadstring(data.source)()
+
+            assert(typeof(scriptInstance) == "Instance", "Script instance is not an instance.")
+            assert(scriptInstance:IsA("LuaSourceContainer"), "Script instance is not a LuaSourceContainer (Script, LocalScript, or ModuleScript).")
+            assert(not (
+                scriptInstance.ClassName == "Script" and
+                scriptInstance.RunContext ~= Enum.RunContext.Client
+            ), "Script instance is a server-only Script.")
+        end
+
+        local scriptHash
+        source, _, scriptHash = DecompileScriptSource(
+            scriptInstance,
+            nil,
+            ScriptMappingPipeline.generation,
+            ScriptMappingPipeline.clientId
+        )
+        assert(source, "Failed to decompile script.")
+
+        local debugId = scriptInstance:GetDebugId()
+        local mappingJob = ScriptMappingPipeline.jobs[debugId]
+        if ScriptMappingPipeline.clientId and (not mappingJob or mappingJob.state ~= "mapped") then
+            QueueMappedScriptSource(
+                scriptInstance,
+                source,
+                scriptHash,
+                ScriptMappingPipeline.generation,
+                debugId
+            )
+        end
+
+        --// Line range support with bounded default preview \\--
+        local lines = {}
+        local pos = 1
+        local len = #source
+        while pos <= len do
+            local newlinePos = source:find("\n", pos, true)
+            if newlinePos then
+                table.insert(lines, source:sub(pos, newlinePos - 1))
+                pos = newlinePos + 1
+            else
+                table.insert(lines, source:sub(pos))
+                break
+            end
+        end
+
+        local totalLines = #lines
+        local maxLines = math.max(1, math.min(tonumber(data.maxLines) or 200, 2000))
+        local startLine = data.startLine and math.max(1, math.min(data.startLine, totalLines)) or 1
+        local requestedEndLine = data.endLine and math.max(startLine, math.min(data.endLine, totalLines)) or totalLines
+        local endLine = math.min(requestedEndLine, startLine + maxLines - 1)
+
+        local sliced = {}
+        for i = startLine, endLine do
+            table.insert(sliced, lines[i])
+        end
+
+        local footer = ""
+        if endLine < requestedEndLine then
+            footer = "\n-- Output truncated to " .. maxLines .. " lines. Rerun with startLine=" .. (endLine + 1) .. " or a tighter range to continue."
+        end
+
+        return "-- Lines " .. startLine .. "-" .. endLine .. " of " .. totalLines .. "\n" .. table.concat(sliced, "\n") .. footer
+    end)
+end
+
+        end
+        function __MCP_CONNECTOR_MODULES.m15()
+            local v = __MCP_CONNECTOR_MODULES.cache.m15
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m15 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/handlers/instances.luau
+    do
+        local function __modImpl()
+return function(context, Bridge)
+local MarketplaceService = context.MarketplaceService
+local RobloxReplicatedStorage = context.RobloxReplicatedStorage
+
+    Bridge:BindToType("search-instances", function(data)
+        local rootInstance = loadstring("return " .. data.root)()
+        local instances = rootInstance:QueryDescendants(data.selector)
+        
+        local limit = math.max(1, math.min(tonumber(data.limit) or 20, 100))
+        local results = {}
+        
+        for i, instance in instances do
+            if i > limit then break end
+
+            local fullName = instance.Name
+            pcall(function() fullName = instance:GetFullName() end)
+
+            table.insert(results, {
+                Name = instance.Name,
+                ClassName = instance.ClassName,
+                Path = fullName,
+                DebugId = instance:GetDebugId()
+            })
+        end
+        
+        return {
+            count = #instances,
+            limited = #instances > limit,
+            results = results
+        }
+    end)
+
+    Bridge:BindToType("get-game-info", function(data)
+        local productInfo = MarketplaceService:GetProductInfo(game.PlaceId)
+
+        local info = {
+            PlaceId = game.PlaceId,
+            GameId = game.GameId,
+            PlaceVersion = game.PlaceVersion,
+            PlaceName = productInfo.Name,
+            Creator = productInfo.Creator.Name,
+            CreatorType = tostring(productInfo.Creator.CreatorType),
+            CreatorId = productInfo.Creator.CreatorTargetId,
+            JobId = game.JobId,
+            ServerType = RobloxReplicatedStorage.GetServerType:InvokeServer()
+        }
+
+        -- The marketplace description can be multi-kB of marketing text that is
+        -- pure noise for debugging, so omit it unless explicitly requested.
+        if data.includeDescription == true then
+            info.PlaceDescription = productInfo.Description
+        end
+
+        return info
+    end)
+
+    Bridge:BindToType("get-descendants-tree", function(data)
+        local rootInstance = loadstring("return " .. data.root)()
+        assert(typeof(rootInstance) == "Instance", "Root path did not resolve to a valid Instance.")
+
+        local maxDepth = math.max(0, math.min(tonumber(data.maxDepth) or 2, 5))
+        local maxChildren = math.max(1, math.min(tonumber(data.maxChildren) or 20, 30))
+        local classFilter = data.classFilter or ""
+        local hasFilter = classFilter ~= ""
+        local summaryOnly = data.summaryOnly == true
+        local MAX_TREE_NODES = 300
+        local nodeBudget = MAX_TREE_NODES
+        local budgetHit = false
+
+        if summaryOnly then
+            local classCounts = {}
+            local visited = 0
+            local matched = 0
+
+            local function walk(instance, depth)
+                if depth > maxDepth then
+                    return
+                end
+
+                for _, child in instance:GetChildren() do
+                    visited += 1
+                    if not hasFilter or child:IsA(classFilter) then
+                        matched += 1
+                        classCounts[child.ClassName] = (classCounts[child.ClassName] or 0) + 1
+                    end
+                    if depth < maxDepth then
+                        walk(child, depth + 1)
+                    end
+                end
+            end
+
+            walk(rootInstance, 1)
+
+            return {
+                Root = {
+                    Name = rootInstance.Name,
+                    ClassName = rootInstance.ClassName,
+                    ChildCount = #rootInstance:GetChildren(),
+                },
+                MaxDepth = maxDepth,
+                ClassFilter = if hasFilter then classFilter else nil,
+                VisitedDescendants = visited,
+                MatchedDescendants = matched,
+                ClassCounts = classCounts,
+            }
+        end
+
+        local function buildTree(instance, depth)
+            if depth > maxDepth then
+                return nil
+            end
+
+            local children = instance:GetChildren()
+            local childNodes = {}
+            local shown = 0
+            local total = #children
+
+            for _, child in children do
+                if shown >= maxChildren then break end
+                if nodeBudget <= 0 then
+                    budgetHit = true
+                    break
+                end
+
+                if hasFilter and not child:IsA(classFilter) then
+                    -- Even if this child doesn't match, check if any descendant might
+                    -- Only skip if we're at max depth anyway
+                    if depth < maxDepth then
+                        local subtree = buildTree(child, depth + 1)
+                        if subtree and subtree.Children and #subtree.Children > 0 then
+                            table.insert(childNodes, subtree)
+                            shown += 1
+                        end
+                    end
+                    continue
+                end
+
+                nodeBudget -= 1
+
+                local node = {
+                    Name = child.Name,
+                    ClassName = child.ClassName,
+                    ChildCount = #child:GetChildren()
+                }
+
+                if depth < maxDepth and node.ChildCount > 0 then
+                    local subtree = buildTree(child, depth + 1)
+                    if subtree then
+                        node.Children = subtree.Children
+                    end
+                end
+
+                table.insert(childNodes, node)
+                shown += 1
+            end
+
+            return {
+                Name = instance.Name,
+                ClassName = instance.ClassName,
+                ChildCount = total,
+                TruncatedAt = if shown < total then shown else nil,
+                Children = childNodes
+            }
+        end
+
+        local tree = buildTree(rootInstance, 0)
+        if budgetHit and typeof(tree) == "table" then
+            tree.Note = "Output capped at " .. MAX_TREE_NODES .. " nodes. Narrow with classFilter, lower maxDepth, or summaryOnly=true."
+        end
+        return tree
+    end)
+end
+
+        end
+        function __MCP_CONNECTOR_MODULES.m16()
+            local v = __MCP_CONNECTOR_MODULES.cache.m16
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m16 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/handlers/remote-spy/logs.luau
+    do
+        local function __modImpl()
+return function(_context, Bridge)
+    Bridge:BindToType("ensure-remote-spy", function(data)
+        if getgenv().Cobalt then
+            return {
+                status = "already_loaded",
+                message = "Cobalt remote spy is already running."
+            }
+        end
+
+        -- Load Cobalt
+        local success, err = pcall(function()
+            loadstring(game:HttpGet("https://gitlab.com/upio/cobalt/-/releases/permalink/latest/downloads/Cobalt.luau"))()
+        end)
+
+        if not success then
+            error("Failed to load Cobalt: " .. tostring(err))
+        end
+
+        -- Wait for Cobalt to initialize
+        local waitStart = os.clock()
+        while not getgenv().Cobalt and os.clock() - waitStart < 10 do
+            task.wait(0.1)
+        end
+
+        assert(getgenv().Cobalt, "Cobalt loaded but failed to initialize within 10 seconds.")
+        
+        return {
+            status = "loaded",
+            message = "Cobalt remote spy loaded successfully."
+        }
+    end)
+
+    Bridge:BindToType("get-remote-spy-logs", function(data)
+        local Cobalt = getgenv().Cobalt
+        assert(Cobalt and Cobalt.shared and Cobalt.shared.Logs, "Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
+
+        local direction = data.direction or "Both"
+        local nameFilter = data.remoteNameFilter or ""
+        local limit = math.max(1, math.min(tonumber(data.limit) or 10, 100))
+        local maxCallsPerRemote = math.max(0, math.min(tonumber(data.maxCallsPerRemote) or 2, 20))
+        local summaryOnly = data.summaryOnly == true
+        local hasNameFilter = nameFilter ~= ""
+
+        local function ProcessLogs(logTable, directionLabel)
+            local results = {}
+
+            for _, log in logTable do
+                local instance = log.Instance
+                if typeof(instance) ~= "Instance" then continue end
+                if #results >= limit then break end
+
+                local remoteName = ""
+                local remoteClass = ""
+                pcall(function()
+                    remoteName = instance.Name
+                    remoteClass = instance.ClassName
+                end)
+
+                -- Apply name filter
+                if hasNameFilter and not string.find(string.lower(remoteName), string.lower(nameFilter), 1, true) then
+                    continue
+                end
+
+                -- Get recent calls (raw — LuaEncode handles serialization)
+                local recentCalls = {}
+                local totalCalls = #log.Calls
+                local startIdx = math.max(1, totalCalls - maxCallsPerRemote + 1)
+
+                if not summaryOnly then
+                    for i = startIdx, totalCalls do
+                        local call = log.Calls[i]
+                        if not call then continue end
+
+                        table.insert(recentCalls, {
+                            Index = i,
+                            Arguments = call.Arguments,
+                            Origin = call.Origin,
+                            IsExecutor = call.IsExecutor or false,
+                            IsActor = call.IsActor or false,
+                            Line = call.Line,
+                        })
+                    end
+                end
+
+                table.insert(results, {
+                    RemoteName = remoteName,
+                    RemoteClass = remoteClass,
+                    Direction = directionLabel,
+                    Method = log.Method
+                        or (((Cobalt.shared.FunctionForClasses or {})[directionLabel]) or {})[remoteClass],
+                    TotalCalls = totalCalls,
+                    Ignored = log.Ignored,
+                    Blocked = log.Blocked,
+                    RecentCalls = if summaryOnly then nil else recentCalls,
+                })
+            end
+
+            return results
+        end
+
+        local allResults = {}
+
+        if direction == "Outgoing" or direction == "Both" then
+            local outgoing = ProcessLogs(Cobalt.shared.Logs.Outgoing, "Outgoing")
+            for _, r in outgoing do
+                table.insert(allResults, r)
+            end
+        end
+
+        if direction == "Incoming" or direction == "Both" then
+            local incoming = ProcessLogs(Cobalt.shared.Logs.Incoming, "Incoming")
+            for _, r in incoming do
+                table.insert(allResults, r)
+            end
+        end
+
+        -- Sort by total calls descending (most active remotes first)
+        table.sort(allResults, function(a, b)
+            return a.TotalCalls > b.TotalCalls
+        end)
+
+        -- Trim to limit
+        if #allResults > limit then
+            local trimmed = {}
+            for i = 1, limit do
+                trimmed[i] = allResults[i]
+            end
+            allResults = trimmed
+        end
+
+        return {
+            count = #allResults,
+            results = allResults
+        }
+    end)
+end
+
+        end
+        function __MCP_CONNECTOR_MODULES.m17()
+            local v = __MCP_CONNECTOR_MODULES.cache.m17
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m17 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/handlers/remote-spy/control.luau
+    do
+        local function __modImpl()
+return function(_context, Bridge)
+    Bridge:BindToType("clear-remote-spy-logs", function(data)
+        local Cobalt = getgenv().Cobalt
+        assert(Cobalt and Cobalt.shared and Cobalt.shared.ClearLogs, "Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
+
+        Cobalt.shared.ClearLogs()
+
+        return {
+            status = "cleared",
+            message = "All remote spy logs have been cleared."
+        }
+    end)
+
+    Bridge:BindToType("block-remote", function(data)
+        local Cobalt = getgenv().Cobalt
+        assert(Cobalt and Cobalt.shared and Cobalt.shared.Logs, "Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
+
+        local remoteName = data.remoteName
+        local direction = data.direction
+        local shouldBlock = data.shouldBlock
+
+        local logTable = Cobalt.shared.Logs[direction]
+        assert(logTable, "Invalid direction: " .. tostring(direction))
+
+        for _, log in logTable do
+            local instance = log.Instance
+            if typeof(instance) ~= "Instance" then continue end
+
+            local name = ""
+            pcall(function() name = instance.Name end)
+
+            if name == remoteName then
+                if shouldBlock and not log.Blocked then
+                    log:Block()
+                elseif not shouldBlock and log.Blocked then
+                    log:Block() -- toggles
+                end
+
+                return {
+                    status = "success",
+                    message = (shouldBlock and "Blocked" or "Unblocked") .. " remote: " .. remoteName,
+                    blocked = log.Blocked
+                }
+            end
+        end
+
+        error("Remote not found: " .. remoteName .. " in " .. direction .. " logs. Make sure the remote has been logged at least once.")
+    end)
+
+    Bridge:BindToType("ignore-remote", function(data)
+        local Cobalt = getgenv().Cobalt
+        assert(Cobalt and Cobalt.shared and Cobalt.shared.Logs, "Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
+
+        local remoteName = data.remoteName
+        local direction = data.direction
+        local shouldIgnore = data.shouldIgnore
+
+        local logTable = Cobalt.shared.Logs[direction]
+        assert(logTable, "Invalid direction: " .. tostring(direction))
+
+        for _, log in logTable do
+            local instance = log.Instance
+            if typeof(instance) ~= "Instance" then continue end
+
+            local name = ""
+            pcall(function() name = instance.Name end)
+
+            if name == remoteName then
+                if shouldIgnore and not log.Ignored then
+                    log:Ignore()
+                elseif not shouldIgnore and log.Ignored then
+                    log:Ignore() -- toggles
+                end
+
+                return {
+                    status = "success",
+                    message = (shouldIgnore and "Ignoring" or "Unignored") .. " remote: " .. remoteName,
+                    ignored = log.Ignored
+                }
+            end
+        end
+
+        error("Remote not found: " .. remoteName .. " in " .. direction .. " logs. Make sure the remote has been logged at least once.")
+    end)
+
+    -- Keep Cobalt's implementation details behind one public MCP operation.
+    -- The legacy callbacks above remain internal so this dispatcher can reuse
+    -- their validated filtering and state-change behavior.
+    Bridge:BindToType("remote-spy", function(data)
+        Bridge.Callbacks["ensure-remote-spy"]({})
+
+        local operation = data.operation
+        if operation == "status" then
+            local Cobalt = getgenv().Cobalt
+            local function CountLogs(logTable)
+                local count = 0
+                if typeof(logTable) ~= "table" then return count end
+                for _ in logTable do
+                    count += 1
+                end
+                return count
+            end
+
+            return {
+                status = "loaded",
+                outgoingRemotes = CountLogs(Cobalt.shared and Cobalt.shared.Logs and Cobalt.shared.Logs.Outgoing),
+                incomingRemotes = CountLogs(Cobalt.shared and Cobalt.shared.Logs and Cobalt.shared.Logs.Incoming),
+            }
+        elseif operation == "list" then
+            return Bridge.Callbacks["get-remote-spy-logs"]({
+                direction = data.direction,
+                remoteNameFilter = data.nameFilter,
+                limit = data.limit,
+                maxCallsPerRemote = data.maxCallsPerRemote,
+                summaryOnly = data.summaryOnly,
+            })
+        elseif operation == "clear" then
+            return Bridge.Callbacks["clear-remote-spy-logs"]({})
+        elseif operation == "block" or operation == "unblock" then
+            return Bridge.Callbacks["block-remote"]({
+                remoteName = data.remoteName,
+                direction = data.direction,
+                shouldBlock = operation == "block",
+            })
+        elseif operation == "ignore" or operation == "unignore" then
+            return Bridge.Callbacks["ignore-remote"]({
+                remoteName = data.remoteName,
+                direction = data.direction,
+                shouldIgnore = operation == "ignore",
+            })
+        end
+
+        error("Invalid remote-spy operation: " .. tostring(operation))
+    end)
+end
+
+        end
+        function __MCP_CONNECTOR_MODULES.m18()
+            local v = __MCP_CONNECTOR_MODULES.cache.m18
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m18 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/handlers/input.luau
+    do
+        local function __modImpl()
+return function(context, Bridge)
+local VirtualInputManager = context.VirtualInputManager
+
+    Bridge:BindToType("type-text-box", function(data)
+        local path = data.path
+        local text = data.string or data.text
+        local enter = data.enter
+        local useKeyPress = data.useKeyPress
+
+        local textBox
+        if typeof(path) == "string" then
+            textBox = loadstring("return " .. path)()
+        else
+            textBox = path
+        end
+        
+        assert(typeof(textBox) == "Instance", "Path did not resolve to a valid Instance.")
+        assert(textBox:IsA("TextBox"), "Resolved Instance is not a TextBox.")
+
+        textBox:CaptureFocus()
+        task.wait(0.05)
+        
+        if useKeyPress then
+            local success = pcall(function()
+                for i = 1, #text do
+                    VirtualInputManager:SendTextInput(text:sub(i, i), nil, game)
+                    task.wait(0.01)
+                end
+            end)
+            
+            if not success and type(keypress) == "function" then
+                for i = 1, #text do
+                    local char = text:sub(i, i):upper()
+                    local byte = char:byte()
+                    if byte then
+                        keypress(byte)
+                        task.wait(0.01)
+                        if type(keyrelease) == "function" then
+                            keyrelease(byte)
+                        end
+                    end
+                end
+            end
+        else
+            textBox.Text = text
+        end
+
+        if enter then
+            if useKeyPress then
+                if type(keypress) == "function" then
+                    keypress(0x0D)
+                    task.wait(0.01)
+                    if type(keyrelease) == "function" then
+                        keyrelease(0x0D)
+                    end
+                else
+                    pcall(function()
+                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+                        task.wait(0.01)
+                        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+                    end)
+                end
+            end
+            textBox:ReleaseFocus(true)
+        else
+            textBox:ReleaseFocus(false)
+        end
+
+        return {
+            status = "success",
+            message = "Successfully typed into TextBox."
+        }
+    end)
+
+    Bridge:BindToType("click-button", function(data)
+        local path = data.path
+        local action = data.Action or data.action
+
+        local button
+        if typeof(path) == "string" then
+            button = loadstring("return " .. path)()
+        else
+            button = path
+        end
+
+        assert(typeof(button) == "Instance", "Path did not resolve to a valid Instance.")
+        assert(button:IsA("GuiButton"), "Resolved Instance is not a GuiButton (e.g., TextButton or ImageButton).")
+        assert(typeof(firesignal) == "function", "Your executor does not support 'firesignal', which is required for this command.")
+
+        local Signals = {"Activated", "MouseButton1Down", "MouseButton2Down", "MouseButton1Click", "MouseButton2Click"}
+        
+        if action then
+            assert(table.find(Signals, action), "Invalid action provided. Valid actions are: " .. table.concat(Signals, ", "))
+            firesignal(button[action])
+        else
+            for _, signalName in pairs(Signals) do
+                pcall(function() firesignal(button[signalName]) end)
+            end
+        end
+
+        return {
+            status = "success",
+            message = "Successfully fired click signals on Button."
+        }
+    end)
+end
+
+        end
+        function __MCP_CONNECTOR_MODULES.m19()
+            local v = __MCP_CONNECTOR_MODULES.cache.m19
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m19 = v
+            end
+            return v.c
+        end
+    end
+    -- module: connector-src/bridge/runtime.luau
+    do
+        local function __modImpl()
+return function(context)
+local CreateBridge = context.CreateBridge
+local WaitForBridgeClientId = context.WaitForBridgeClientId
+local ScriptMappingPipeline = context.ScriptMappingPipeline
+local StartUploadQueue = context.StartUploadQueue
+local PublishScriptMappingStatus = context.PublishScriptMappingStatus
+local ResetScriptMappingState = context.ResetScriptMappingState
+local StartScriptMapping = context.StartScriptMapping
+local StartFailedScriptResync = context.StartFailedScriptResync
+local ResumeDeferredScriptMappings = context.ResumeDeferredScriptMappings
+local RecordBridgeEnded = context.RecordBridgeEnded
+local registrars = {
+    __MCP_CONNECTOR_MODULES.m14(),
+    __MCP_CONNECTOR_MODULES.m15(),
+    __MCP_CONNECTOR_MODULES.m16(),
+    __MCP_CONNECTOR_MODULES.m17(),
+    __MCP_CONNECTOR_MODULES.m18(),
+    __MCP_CONNECTOR_MODULES.m19(),
 }
+local reconnectDelay = 1
 
-if q<h and x.ChildCount>0 then
-local y=buildTree(w,q+1)
-if y then
-x.Children=y.Children
-end
-end
-
-table.insert(s,x)
-t+=1
-end
-
-return{
-Name=p.Name,
-ClassName=p.ClassName,
-ChildCount=u,
-TruncatedAt=if t<u then t else nil,
-Children=s
-}
-end
-
-local p=buildTree(g,0)
-if o and typeof(p)=="table"then
-p.Note="Output capped at "..m.." nodes. Narrow with classFilter, lower maxDepth, or summaryOnly=true."
-end
-return p
-end)
-end end function a.o():typeof(__modImpl())local b=a.cache.o if not b then b={c=__modImpl()}a.cache.o=b end return b.c end end do local function __modImpl()
-
-return function(b,c)
-c:BindToType("ensure-remote-spy",function(d)
-if getgenv().Cobalt then
-return{
-status="already_loaded",
-message="Cobalt remote spy is already running."
-}
-end
-
-
-local e,f=pcall(function()
-loadstring(game:HttpGet"https://gitlab.com/upio/cobalt/-/releases/permalink/latest/downloads/Cobalt.luau")()
-end)
-
-if not e then
-error("Failed to load Cobalt: "..tostring(f))
-end
-
-
-local g=os.clock()
-while not getgenv().Cobalt and os.clock()-g<10 do
-task.wait(0.1)
-end
-
-assert(getgenv().Cobalt,"Cobalt loaded but failed to initialize within 10 seconds.")
-
-return{
-status="loaded",
-message="Cobalt remote spy loaded successfully."
-}
-end)
-
-c:BindToType("get-remote-spy-logs",function(d)
-local e=getgenv().Cobalt
-assert(e and e.shared and e.shared.Logs,"Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
-
-local f=d.direction or"Both"
-local g=d.remoteNameFilter or""
-local h=math.max(1,math.min(tonumber(d.limit)or 10,100))
-local i=math.max(0,math.min(tonumber(d.maxCallsPerRemote)or 2,20))
-local j=d.summaryOnly==true
-local k=g~=""
-
-local function ProcessLogs(l,m)
-local n={}
-
-for o,p in l do
-local q=p.Instance
-if typeof(q)~="Instance"then continue end
-if#n>=h then break end
-
-local r=""
-local s=""
-pcall(function()
-r=q.Name
-s=q.ClassName
-end)
-
-
-if k and not string.find(string.lower(r),string.lower(g),1,true)then
-continue
-end
-
-
-local t={}
-local u=#p.Calls
-local v=math.max(1,u-i+1)
-
-if not j then
-for w=v,u do
-local x=p.Calls[w]
-if not x then continue end
-
-table.insert(t,{
-Index=w,
-Arguments=x.Arguments,
-Origin=x.Origin,
-IsExecutor=x.IsExecutor or false,
-IsActor=x.IsActor or false,
-Line=x.Line,
-})
-end
-end
-
-table.insert(n,{
-RemoteName=r,
-RemoteClass=s,
-Direction=m,
-Method=p.Method
-or(((e.shared.FunctionForClasses or{})[m])or{})[s],
-TotalCalls=u,
-Ignored=p.Ignored,
-Blocked=p.Blocked,
-RecentCalls=if j then nil else t,
-})
-end
-
-return n
-end
-
-local l={}
-
-if f=="Outgoing"or f=="Both"then
-local m=ProcessLogs(e.shared.Logs.Outgoing,"Outgoing")
-for n,o in m do
-table.insert(l,o)
-end
-end
-
-if f=="Incoming"or f=="Both"then
-local m=ProcessLogs(e.shared.Logs.Incoming,"Incoming")
-for n,o in m do
-table.insert(l,o)
-end
-end
-
-
-table.sort(l,function(m,n)
-return m.TotalCalls>n.TotalCalls
-end)
-
-
-if#l>h then
-local m={}
-for n=1,h do
-m[n]=l[n]
-end
-l=m
-end
-
-return{
-count=#l,
-results=l
-}
-end)
-end end function a.p():typeof(__modImpl())local b=a.cache.p if not b then b={c=__modImpl()}a.cache.p=b end return b.c end end do local function __modImpl()
-
-return function(b,c)
-c:BindToType("clear-remote-spy-logs",function(d)
-local e=getgenv().Cobalt
-assert(e and e.shared and e.shared.ClearLogs,"Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
-
-e.shared.ClearLogs()
-
-return{
-status="cleared",
-message="All remote spy logs have been cleared."
-}
-end)
-
-c:BindToType("block-remote",function(d)
-local e=getgenv().Cobalt
-assert(e and e.shared and e.shared.Logs,"Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
-
-local f=d.remoteName
-local g=d.direction
-local h=d.shouldBlock
-
-local i=e.shared.Logs[g]
-assert(i,"Invalid direction: "..tostring(g))
-
-for j,k in i do
-local l=k.Instance
-if typeof(l)~="Instance"then continue end
-
-local m=""
-pcall(function()m=l.Name end)
-
-if m==f then
-if h and not k.Blocked then
-k:Block()
-elseif not h and k.Blocked then
-k:Block()
-end
-
-return{
-status="success",
-message=(h and"Blocked"or"Unblocked").." remote: "..f,
-blocked=k.Blocked
-}
-end
-end
-
-error("Remote not found: "..f.." in "..g.." logs. Make sure the remote has been logged at least once.")
-end)
-
-c:BindToType("ignore-remote",function(d)
-local e=getgenv().Cobalt
-assert(e and e.shared and e.shared.Logs,"Cobalt remote spy is not loaded. Call ensure-remote-spy first.")
-
-local f=d.remoteName
-local g=d.direction
-local h=d.shouldIgnore
-
-local i=e.shared.Logs[g]
-assert(i,"Invalid direction: "..tostring(g))
-
-for j,k in i do
-local l=k.Instance
-if typeof(l)~="Instance"then continue end
-
-local m=""
-pcall(function()m=l.Name end)
-
-if m==f then
-if h and not k.Ignored then
-k:Ignore()
-elseif not h and k.Ignored then
-k:Ignore()
-end
-
-return{
-status="success",
-message=(h and"Ignoring"or"Unignored").." remote: "..f,
-ignored=k.Ignored
-}
-end
-end
-
-error("Remote not found: "..f.." in "..g.." logs. Make sure the remote has been logged at least once.")
-end)
-
-
-
-
-c:BindToType("remote-spy",function(d)
-c.Callbacks["ensure-remote-spy"]{}
-
-local e=d.operation
-if e=="status"then
-local f=getgenv().Cobalt
-local function CountLogs(g)
-local h=0
-if typeof(g)~="table"then return h end
-for i in g do
-h+=1
-end
-return h
-end
-
-return{
-status="loaded",
-outgoingRemotes=CountLogs(f.shared and f.shared.Logs and f.shared.Logs.Outgoing),
-incomingRemotes=CountLogs(f.shared and f.shared.Logs and f.shared.Logs.Incoming),
-}
-elseif e=="list"then
-return c.Callbacks["get-remote-spy-logs"]{
-direction=d.direction,
-remoteNameFilter=d.nameFilter,
-limit=d.limit,
-maxCallsPerRemote=d.maxCallsPerRemote,
-summaryOnly=d.summaryOnly,
-}
-elseif e=="clear"then
-return c.Callbacks["clear-remote-spy-logs"]{}
-elseif e=="block"or e=="unblock"then
-return c.Callbacks["block-remote"]{
-remoteName=d.remoteName,
-direction=d.direction,
-shouldBlock=e=="block",
-}
-elseif e=="ignore"or e=="unignore"then
-return c.Callbacks["ignore-remote"]{
-remoteName=d.remoteName,
-direction=d.direction,
-shouldIgnore=e=="ignore",
-}
-end
-
-error("Invalid remote-spy operation: "..tostring(e))
-end)
-end end function a.q():typeof(__modImpl())local b=a.cache.q if not b then b={c=__modImpl()}a.cache.q=b end return b.c end end do local function __modImpl()
-
-return function(b,c)
-local d=b.VirtualInputManager
-
-c:BindToType("type-text-box",function(e)
-local f=e.path
-local g=e.string or e.text
-local h=e.enter
-local i=e.useKeyPress
-
-local j
-if typeof(f)=="string"then
-j=loadstring("return "..f)()
-else
-j=f
-end
-
-assert(typeof(j)=="Instance","Path did not resolve to a valid Instance.")
-assert(j:IsA"TextBox","Resolved Instance is not a TextBox.")
-
-j:CaptureFocus()
-task.wait(0.05)
-
-if i then
-local k=pcall(function()
-for k=1,#g do
-d:SendTextInput(g:sub(k,k),nil,game)
-task.wait(0.01)
-end
-end)
-
-if not k and type(keypress)=="function"then
-for l=1,#g do
-local m=g:sub(l,l):upper()
-local n=m:byte()
-if n then
-keypress(n)
-task.wait(0.01)
-if type(keyrelease)=="function"then
-keyrelease(n)
-end
-end
-end
-end
-else
-j.Text=g
-end
-
-if h then
-if i then
-if type(keypress)=="function"then
-keypress(0x0D)
-task.wait(0.01)
-if type(keyrelease)=="function"then
-keyrelease(0x0D)
-end
-else
-pcall(function()
-d:SendKeyEvent(true,Enum.KeyCode.Return,false,game)
-task.wait(0.01)
-d:SendKeyEvent(false,Enum.KeyCode.Return,false,game)
-end)
-end
-end
-j:ReleaseFocus(true)
-else
-j:ReleaseFocus(false)
-end
-
-return{
-status="success",
-message="Successfully typed into TextBox."
-}
-end)
-
-c:BindToType("click-button",function(e)
-local f=e.path
-local g=e.Action or e.action
-
-local h
-if typeof(f)=="string"then
-h=loadstring("return "..f)()
-else
-h=f
-end
-
-assert(typeof(h)=="Instance","Path did not resolve to a valid Instance.")
-assert(h:IsA"GuiButton","Resolved Instance is not a GuiButton (e.g., TextButton or ImageButton).")
-assert(typeof(firesignal)=="function","Your executor does not support 'firesignal', which is required for this command.")
-
-local i={"Activated","MouseButton1Down","MouseButton2Down","MouseButton1Click","MouseButton2Click"}
-
-if g then
-assert(table.find(i,g),"Invalid action provided. Valid actions are: "..table.concat(i,", "))
-firesignal(h[g])
-else
-for j,k in pairs(i)do
-pcall(function()firesignal(h[k])end)
-end
-end
-
-return{
-status="success",
-message="Successfully fired click signals on Button."
-}
-end)
-end end function a.r():typeof(__modImpl())local b=a.cache.r if not b then b={c=__modImpl()}a.cache.r=b end return b.c end end do local function __modImpl()
-
-return function(b)
-local c=b.CreateBridge
-local d=b.WaitForBridgeClientId
-local e=b.ScriptMappingPipeline
-local f=b.StartUploadQueue
-local g=b.PublishScriptMappingStatus
-local h=b.ResetScriptMappingState
-local i=b.StartScriptMapping
-local j=b.StartFailedScriptResync
-local k=b.ResumeDeferredScriptMappings
-local l=b.RecordBridgeEnded
-local m={a.m()
-,a.n()
-,a.o()
-,a.p()
-,a.q()
-,a.r()
-,
-}
-local n=1
-
-
+--// Main Loop \\--
 while true do
-local o,p=pcall(c)
+    local success, Bridge = pcall(CreateBridge)
 
-if not o then
-task.wait(n)
-n=math.min(n*2,10)
-continue
+    if not success then
+        task.wait(reconnectDelay)
+        reconnectDelay = math.min(reconnectDelay * 2, 10)
+        continue
+    end
+    reconnectDelay = 1
+
+    for _, registerHandlers in registrars do
+        registerHandlers(context, Bridge)
+    end
+
+    local clientId = WaitForBridgeClientId(Bridge)
+    if clientId then
+        ScriptMappingPipeline.bridge = Bridge
+        StartUploadQueue()
+
+        if ScriptMappingPipeline.clientId ~= clientId then
+            ResetScriptMappingState(clientId)
+        end
+
+        if not getgenv().DisableInitialScriptDecompMapping then
+            StartScriptMapping(clientId)
+            StartFailedScriptResync()
+            ResumeDeferredScriptMappings()
+            PublishScriptMappingStatus()
+        else
+            ScriptMappingPipeline.clientId = clientId
+            ScriptMappingPipeline.disabled = true
+            ScriptMappingPipeline.stateVersion += 1
+            PublishScriptMappingStatus()
+        end
+    end
+
+    Bridge:WaitForDisconnect()
+    RecordBridgeEnded(Bridge)
+
+    if ScriptMappingPipeline.bridge == Bridge then
+        ScriptMappingPipeline.bridge = nil
+    end
+    task.wait(1)
 end
-n=1
-
-for q,r in m do
-r(b,p)
-end
-
-local q=d(p)
-if q then
-e.bridge=p
-f()
-
-if e.clientId~=q then
-h(q)
-end
-
-if not getgenv().DisableInitialScriptDecompMapping then
-i(q)
-j()
-k()
-g()
-else
-e.clientId=q
-e.disabled=true
-e.stateVersion+=1
-g()
-end
-end
-
-p:WaitForDisconnect()
-l(p)
-
-if e.bridge==p then
-e.bridge=nil
-end
-task.wait(1)
-end
-end end function a.s():typeof(__modImpl())local b=a.cache.s if not b then b={c=__modImpl()}a.cache.s=b end return b.c end end end
-
-
-
-
-if getgenv().MCP_Loaded==true then
-return
 end
 
-getgenv().MCP_Loaded=true
-
-local b=getgenv().BridgeURL or getgenv().bridgeurl or...or"localhost:16384"
-getgenv().BridgeURL=b
-getgenv().bridgeurl=b
-
-
-if not game:IsLoaded()then
-game.Loaded:Wait()
+        end
+        function __MCP_CONNECTOR_MODULES.m20()
+            local v = __MCP_CONNECTOR_MODULES.cache.m20
+            if not v then
+                v = { c = __modImpl() }
+                __MCP_CONNECTOR_MODULES.cache.m20 = v
+            end
+            return v.c
+        end
+    end
 end
 
+-- Source entrypoint for connector.luau. Build the standalone artifact with
+-- `npm run build:connector`; edit connector-src modules, not the generated file.
+--// Variables \\--
+if getgenv().MCP_Loaded == true then
+    return
+end
 
-local c=cloneref or function(c)return c end
+getgenv().MCP_Loaded = true
 
-local d:RobloxReplicatedStorage=c(game:GetService"RobloxReplicatedStorage")
-local e:VirtualInputManager=c(Instance.new"VirtualInputManager")
-local f:MarketplaceService=c(game:GetService"MarketplaceService")
-local g:CoreGui=c(game:GetService"CoreGui")
-local h:CorePackages=c(game:GetService"CorePackages")
-local i:ScriptContext=c(game:GetService"ScriptContext")
-local j:HttpService=c(game:GetService"HttpService")
-local k:LogService=c(game:GetService"LogService")
-local l:Players=c(game:GetService"Players")
+local BridgeURL = getgenv().BridgeURL or getgenv().bridgeurl or ... or "localhost:16384"
+getgenv().BridgeURL = BridgeURL
+getgenv().bridgeurl = BridgeURL
 
+--// Wait for game to load \\--
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
 
+--// Services \\--
+local cloneref = cloneref or function(x) return x end
 
-local m
+local RobloxReplicatedStorage: RobloxReplicatedStorage = cloneref(game:GetService("RobloxReplicatedStorage"))
+local VirtualInputManager: VirtualInputManager = cloneref(Instance.new("VirtualInputManager"))
+local MarketplaceService: MarketplaceService = cloneref(game:GetService("MarketplaceService"))
+local CoreGui: CoreGui = cloneref(game:GetService("CoreGui"))
+local CorePackages: CorePackages = cloneref(game:GetService("CorePackages"))
+local ScriptContext: ScriptContext = cloneref(game:GetService("ScriptContext"))
+local HttpService: HttpService = cloneref(game:GetService("HttpService"))
+local LogService: LogService = cloneref(game:GetService("LogService"))
+local Players: Players = cloneref(game:GetService("Players"))
+local TeleportService: TeleportService = cloneref(game:GetService("TeleportService"))
+local GuiService: GuiService = cloneref(game:GetService("GuiService"))
+
+--// Libraries \\--
+
+local base64_encode
 do
-
-
-
-
-local n='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-
-
-m=base64encode or function(o)
-return((o:gsub('.',function(p)
-local q,r='',p:byte()
-for s=8,1,-1 do q=q..(r%2^s-r%2^(s-1)>0 and'1'or'0')end
-return q
-end)..'0000'):gsub('%d%d%d?%d?%d?%d?',function(p)
-if(#p<6)then return''end
-local q=0
-for r=1,6 do q=q+(p:sub(r,r)=='1'and 2^(6-r)or 0)end
-return n:sub(q+1,q+1)
-end)..({'','==','='})[#o%3+1])
-end
-end
-
-
-
-local n=type(getscripthash)=="function"and getscripthash or nil
-local o=type(decompile)=="function"and decompile or nil
-
-local p=loadstring(game:HttpGet"https://raw.githubusercontent.com/chadhyatt/LuaEncode/refs/heads/master/src/LuaEncode.lua")()
-
-
-
-
-local q=8
-local r=60
-local s=500
-
-local function SanitizeForOutput(t,u,v)
-u=u or 0
-local w=typeof(t)
-
-if w=="Instance"then
-local x,y=pcall(function()return t:GetFullName()end)
-return x and y or tostring(t)
-elseif w=="string"then
-if#t>s then
-return string.sub(t,1,s)
-.."…(+"..(#t-s).." chars omitted)"
-end
-return t
-elseif w=="number"or w=="boolean"or w=="nil"then
-return t
-elseif w~="table"then
-
-return tostring(t)
+    -- Lua 5.1+ base64 v3.0 (c) 2009 by Alex Kloss <alexthkloss@web.de>
+    -- licensed under the terms of the LGPL2
+    
+    -- character table string
+    local b='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    
+    -- encoding
+    base64_encode = base64encode or function(data)
+        return ((data:gsub('.', function(x) 
+            local r,b='',x:byte()
+            for i=8,1,-1 do r=r..(b%2^i-b%2^(i-1)>0 and '1' or '0') end
+            return r;
+        end)..'0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
+            if (#x < 6) then return '' end
+            local c=0
+            for i=1,6 do c=c+(x:sub(i,i)=='1' and 2^(6-i) or 0) end
+            return b:sub(c+1,c+1)
+        end)..({ '', '==', '=' })[#data%3+1])
+    end
 end
 
-if u>=q then
-return"<table: max depth reached>"
+--// Functions \\--
+local getscriptbytecode = getscriptbytecode or function(_) error("Unable to get script bytecode.") end
+local GetScriptHash = type(getscripthash) == "function" and getscripthash or nil
+local BuiltInDecompile = type(decompile) == "function" and decompile or nil
+
+local LuaEncode = loadstring(game:HttpGet("https://raw.githubusercontent.com/chadhyatt/LuaEncode/refs/heads/master/src/LuaEncode.lua"))()
+
+--// Bounded serialization: cap depth / entries / string length and render
+--// Instances as their path so structured tool responses can't flood the
+--// model context with raw dumps before the server-side char limit applies. \\--
+local SANITIZE_MAX_DEPTH = 8
+local SANITIZE_MAX_ENTRIES = 60
+local SANITIZE_MAX_STRING = 500
+
+local function SanitizeForOutput(value, depth, seen)
+    depth = depth or 0
+    local valueType = typeof(value)
+
+    if valueType == "Instance" then
+        local ok, full = pcall(function() return value:GetFullName() end)
+        return ok and full or tostring(value)
+    elseif valueType == "string" then
+        if #value > SANITIZE_MAX_STRING then
+            return string.sub(value, 1, SANITIZE_MAX_STRING)
+                .. "…(+" .. (#value - SANITIZE_MAX_STRING) .. " chars omitted)"
+        end
+        return value
+    elseif valueType == "number" or valueType == "boolean" or valueType == "nil" then
+        return value
+    elseif valueType ~= "table" then
+        -- functions, userdata, threads, Vector3, CFrame, etc.
+        return tostring(value)
+    end
+
+    if depth >= SANITIZE_MAX_DEPTH then
+        return "<table: max depth reached>"
+    end
+
+    seen = seen or {}
+    if seen[value] then
+        return "<cyclic table>"
+    end
+    seen[value] = true
+
+    local result = {}
+    local count = 0
+    local omitted = 0
+    for k, v in pairs(value) do
+        if count >= SANITIZE_MAX_ENTRIES then
+            omitted += 1
+            continue
+        end
+        count += 1
+        local key = k
+        if typeof(k) ~= "string" and typeof(k) ~= "number" then
+            key = tostring(k)
+        end
+        result[key] = SanitizeForOutput(v, depth + 1, seen)
+    end
+    if omitted > 0 then
+        result["__omitted"] = omitted .. " more entries omitted"
+    end
+
+    seen[value] = nil
+    return result
 end
 
-v=v or{}
-if v[t]then
-return"<cyclic table>"
-end
-v[t]=true
-
-local x={}
-local y=0
-local z=0
-for A,B in pairs(t)do
-if y>=r then
-z+=1
-continue
-end
-y+=1
-local C=A
-if typeof(A)~="string"and typeof(A)~="number"then
-C=tostring(A)
-end
-x[C]=SanitizeForOutput(B,u+1,v)
-end
-if z>0 then
-x.__omitted=z.." more entries omitted"
+--// Strip the decompiler banner line (e.g. "-- Decompiled with lua.expert")
+--// so it doesn't repeat as noise across every script read/grep/search. \\--
+local function StripDecompilerBanner(source)
+    if typeof(source) ~= "string" then return source end
+    return (string.gsub(source, "^%s*%-%-[^\n]*[Dd]ecompiled[^\n]*\n", "", 1))
 end
 
-v[t]=nil
-return x
-end
+local getnilinstances = getnilinstances or function() return {} end
 
+--// Compatibility Check \\--
+local WebSocketAvailable = (
+    typeof(WebSocket) ~= "nil" and
+    typeof(WebSocket.connect) == "function"
+) and (getgenv().DisableWebSocket ~= true)
 
-
-local function StripDecompilerBanner(t)
-if typeof(t)~="string"then return t end
-return(string.gsub(t,"^%s*%-%-[^\n]*[Dd]ecompiled[^\n]*\n","",1))
-end
-
-local t=getnilinstances or function()return{}end
-
-
-local u=(
-typeof(WebSocket)~="nil"and
-typeof(WebSocket.connect)=="function"
-)and(getgenv().DisableWebSocket~=true)
-
-
+--// Registration Info \\--
 local function GenerateSessionGuid()
-local v,w=pcall(function()
-return j:GenerateGUID(false)
-end)
-if v and type(w)=="string"and w~=""then
-return w
-end
-return tostring(os.clock()).."-"..tostring(math.random(1,1000000000))
+    local success, guid = pcall(function()
+        return HttpService:GenerateGUID(false)
+    end)
+    if success and type(guid) == "string" and guid ~= "" then
+        return guid
+    end
+    return tostring(os.clock()) .. "-" .. tostring(math.random(1, 1000000000))
 end
 
 local function GetClientIdentityKey()
-local v=l.LocalPlayer
-return table.concat({
-tostring(game.PlaceId or 0),
-tostring(game.JobId or""),
-tostring(v and v.UserId or 0),
-},":")
+    local player = Players.LocalPlayer
+    return table.concat({
+        tostring(game.PlaceId or 0),
+        tostring(game.JobId or ""),
+        tostring(player and player.UserId or 0),
+    }, ":")
 end
 
 local function GetStableClientSessionId()
-local v=GetClientIdentityKey()
-if type(getgenv().MCP_ClientSessionId)~="string"or getgenv().MCP_ClientIdentityKey~=v then
-getgenv().MCP_ClientSessionId=GenerateSessionGuid()
-getgenv().MCP_ClientIdentityKey=v
-end
-return getgenv().MCP_ClientSessionId
+    local identityKey = GetClientIdentityKey()
+    if type(getgenv().MCP_ClientSessionId) ~= "string" or getgenv().MCP_ClientIdentityKey ~= identityKey then
+        getgenv().MCP_ClientSessionId = GenerateSessionGuid()
+        getgenv().MCP_ClientIdentityKey = identityKey
+    end
+    return getgenv().MCP_ClientSessionId
 end
 
 local function GetRegistrationInfo()
-local v=l.LocalPlayer
-local w="Unknown"
-pcall(function()
-local x=f:GetProductInfo(game.PlaceId)
-w=x.Name
-end)
-return{
-type="register",
-username=v and v.Name or"Unknown",
-userId=v and v.UserId or 0,
-placeId=game.PlaceId,
-jobId=game.JobId,
-placeName=w,
-sessionId=GetStableClientSessionId(),
-}
+    local player = Players.LocalPlayer
+    local placeName = "Unknown"
+    pcall(function()
+        local productInfo = MarketplaceService:GetProductInfo(game.PlaceId)
+        placeName = productInfo.Name
+    end)
+    return {
+        type = "register",
+        username = player and player.Name or "Unknown",
+        userId = player and player.UserId or 0,
+        placeId = game.PlaceId,
+        jobId = game.JobId,
+        placeName = placeName,
+        sessionId = GetStableClientSessionId(),
+    }
 end
 
-
-local v=a.a(){
-HttpService=j,
-BridgeURL=b,
-WebSocketAvailable=u,
-GetRegistrationInfo=GetRegistrationInfo,
-SanitizeForOutput=SanitizeForOutput,
-LuaEncode=p,
-}
-local w=v.CreateBridge
-
-
-local x=a.b()
-local y=a.c()
-local z=a.d()
-local A=a.e()
-local B=a.f()
-local C=y.new()
-local D=math.max(
-1,
-math.min(math.floor(tonumber(getgenv().MCP_ScriptMappingWorkers)or 24),64)
-)
-local E=a.g().new(
-C,
-D
-)
-local F=math.max(
-5,
-math.min(tonumber(getgenv().MCP_FailedScriptResyncInterval)or 30,600)
-)
-local G=a.h().new(C,{
-IntervalSeconds=F,
-MaxDelaySeconds=math.max(F,300),
-BatchSize=math.max(
-1,
-math.min(math.floor(tonumber(getgenv().MCP_FailedScriptResyncBatchSize)or 8),32)
-),
+--// Bridge client \\--
+local BridgeClient = __MCP_CONNECTOR_MODULES.m1()({
+    HttpService = HttpService,
+    BridgeURL = BridgeURL,
+    WebSocketAvailable = WebSocketAvailable,
+    GetRegistrationInfo = GetRegistrationInfo,
+    SanitizeForOutput = SanitizeForOutput,
+    LuaEncode = LuaEncode,
 })
-local H=a.i().new(
-C,
-G
+local CreateBridge = BridgeClient.CreateBridge
+
+--// Script source mapping modules \\--
+local WorkerPool = __MCP_CONNECTOR_MODULES.m2()
+local ScriptMappingState = __MCP_CONNECTOR_MODULES.m3()
+local UploadSession = __MCP_CONNECTOR_MODULES.m4()
+local DecompilerAttemptState = __MCP_CONNECTOR_MODULES.m5()
+local PreparedScript = __MCP_CONNECTOR_MODULES.m6()
+local ScriptMappingPipeline = ScriptMappingState.new()
+local ScriptMappingWorkerCount = math.max(
+    1,
+    math.min(math.floor(tonumber(getgenv().MCP_ScriptMappingWorkers) or 24), 64)
 )
-local I=a.j(){
-ScriptMappingPipeline=C,
-HttpService=j,
-BridgeURL=b,
-JobStatus=H,
-}
-local J=a.k(){
-ScriptMappingPipeline=C,
-HttpService=j,
-BridgeURL=b,
-StripDecompilerBanner=StripDecompilerBanner,
-base64_encode=m,
-BuiltInDecompile=o,
-GetScriptHash=n,
-DecompilerAttemptState=A,
-PreparedScript=B,
-Concurrency=E,
-}
-local K=a.l(){
-ScriptMappingPipeline=C,
-WorkerPool=x,
-UploadSession=z,
-GenerateSessionGuid=GenerateSessionGuid,
-CoreGui=g,
-CorePackages=h,
-ScriptContext=i,
-getnilinstances=t,
-WorkerCount=D,
-Concurrency=E,
-JobStatus=H,
-FailedResync=G,
-UploadClient=I,
-DecompilerClient=J,
-}
-local L=I.StartUploadQueue
+local MappingConcurrency = __MCP_CONNECTOR_MODULES.m7().new(
+    ScriptMappingPipeline,
+    ScriptMappingWorkerCount
+)
+local FailedScriptResyncInterval = math.max(
+    5,
+    math.min(tonumber(getgenv().MCP_FailedScriptResyncInterval) or 30, 600)
+)
+local FailedScriptResync = __MCP_CONNECTOR_MODULES.m8().new(ScriptMappingPipeline, {
+    IntervalSeconds = FailedScriptResyncInterval,
+    MaxDelaySeconds = math.max(FailedScriptResyncInterval, 300),
+    BatchSize = math.max(
+        1,
+        math.min(math.floor(tonumber(getgenv().MCP_FailedScriptResyncBatchSize) or 8), 32)
+    ),
+})
+local MappingJobStatus = __MCP_CONNECTOR_MODULES.m9().new(
+    ScriptMappingPipeline,
+    FailedScriptResync
+)
+local UploadClient = __MCP_CONNECTOR_MODULES.m10()({
+    ScriptMappingPipeline = ScriptMappingPipeline,
+    HttpService = HttpService,
+    BridgeURL = BridgeURL,
+    JobStatus = MappingJobStatus,
+})
+local DecompilerClient = __MCP_CONNECTOR_MODULES.m11()({
+    ScriptMappingPipeline = ScriptMappingPipeline,
+    HttpService = HttpService,
+    BridgeURL = BridgeURL,
+    StripDecompilerBanner = StripDecompilerBanner,
+    base64_encode = base64_encode,
+    BuiltInDecompile = BuiltInDecompile,
+    GetScriptHash = GetScriptHash,
+    DecompilerAttemptState = DecompilerAttemptState,
+    PreparedScript = PreparedScript,
+    Concurrency = MappingConcurrency,
+})
+local MappingLifecycle = __MCP_CONNECTOR_MODULES.m12()({
+    ScriptMappingPipeline = ScriptMappingPipeline,
+    WorkerPool = WorkerPool,
+    UploadSession = UploadSession,
+    GenerateSessionGuid = GenerateSessionGuid,
+    CoreGui = CoreGui,
+    CorePackages = CorePackages,
+    ScriptContext = ScriptContext,
+    getnilinstances = getnilinstances,
+    WorkerCount = ScriptMappingWorkerCount,
+    Concurrency = MappingConcurrency,
+    JobStatus = MappingJobStatus,
+    FailedResync = FailedScriptResync,
+    UploadClient = UploadClient,
+    DecompilerClient = DecompilerClient,
+})
+local StartUploadQueue = UploadClient.StartUploadQueue
 local function PublishScriptMappingStatus()
-H:Publish()
+    MappingJobStatus:Publish()
 end
-local M=K.StartScriptMapping
-local N=K.StartFailedScriptResync
-local O=K.ResetScriptMappingState
-local P=K.ResumeDeferredScriptMappings
-local Q=K.GetScriptByDebugId
-local R=K.QueueMappedScriptSource
-local S=K.DecompileScriptSource
+local StartScriptMapping = MappingLifecycle.StartScriptMapping
+local StartFailedScriptResync = MappingLifecycle.StartFailedScriptResync
+local ResetScriptMappingState = MappingLifecycle.ResetScriptMappingState
+local ResumeDeferredScriptMappings = MappingLifecycle.ResumeDeferredScriptMappings
+local GetScriptByDebugId = MappingLifecycle.GetScriptByDebugId
+local QueueMappedScriptSource = MappingLifecycle.QueueMappedScriptSource
+local DecompileScriptSource = MappingLifecycle.DecompileScriptSource
 
-local function WaitForBridgeClientId(T)
-local U=os.clock()+5
-repeat
-if T.ClientId then
-return T.ClientId
+local function WaitForBridgeClientId(Bridge)
+    local deadline = os.clock() + 5
+    repeat
+        if Bridge.ClientId then
+            return Bridge.ClientId
+        end
+        if not Bridge.Connected then
+            return nil
+        end
+        task.wait(0.05)
+    until os.clock() > deadline
+
+    return nil
 end
-if not T.Connected then
-return nil
-end
-task.wait(0.05)
-until os.clock()>U
 
-return nil
-end a.s()
+local AutoRejoin = __MCP_CONNECTOR_MODULES.m13().new({
+    TeleportService = TeleportService,
+    GuiService = GuiService,
+    CoreGui = CoreGui,
+    Players = Players,
+    BridgeURL = BridgeURL,
+    TaskLibrary = task,
+})
 
-{
-CreateBridge=w,
-RecordBridgeEnded=v.RecordBridgeEnded,
-WaitForBridgeClientId=WaitForBridgeClientId,
-ScriptMappingPipeline=C,
-StartUploadQueue=L,
-PublishScriptMappingStatus=PublishScriptMappingStatus,
-ResetScriptMappingState=O,
-StartScriptMapping=M,
-StartFailedScriptResync=N,
-ResumeDeferredScriptMappings=P,
-GetScriptByDebugId=Q,
-DecompileScriptSource=S,
-QueueMappedScriptSource=R,
-LogService=k,
-MarketplaceService=f,
-RobloxReplicatedStorage=d,
-VirtualInputManager=e,
-LuaEncode=p,
-}
+__MCP_CONNECTOR_MODULES.m20()({
+    CreateBridge = CreateBridge,
+    RecordBridgeEnded = BridgeClient.RecordBridgeEnded,
+    WaitForBridgeClientId = WaitForBridgeClientId,
+    ScriptMappingPipeline = ScriptMappingPipeline,
+    StartUploadQueue = StartUploadQueue,
+    PublishScriptMappingStatus = PublishScriptMappingStatus,
+    ResetScriptMappingState = ResetScriptMappingState,
+    StartScriptMapping = StartScriptMapping,
+    StartFailedScriptResync = StartFailedScriptResync,
+    ResumeDeferredScriptMappings = ResumeDeferredScriptMappings,
+    GetScriptByDebugId = GetScriptByDebugId,
+    DecompileScriptSource = DecompileScriptSource,
+    QueueMappedScriptSource = QueueMappedScriptSource,
+    LogService = LogService,
+    MarketplaceService = MarketplaceService,
+    RobloxReplicatedStorage = RobloxReplicatedStorage,
+    VirtualInputManager = VirtualInputManager,
+    AutoRejoin = AutoRejoin,
+    LuaEncode = LuaEncode,
+})

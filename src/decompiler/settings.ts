@@ -95,7 +95,7 @@ let decompilerSettingsCache: { settings: DecompilerSettings; expiresAt: number }
 let decompilerSettingsLoadPromise: Promise<DecompilerSettings> | null = null;
 export const SHINY_LOCAL_ENDPOINT = "http://localhost:3000/luau/decompile";
 export const SHINY_HOSTED_ENDPOINT = "https://medal.upio.dev/decompile";
-export const TOVEK_LOCAL_ENDPOINT = "http://localhost:3000/decompile";
+export const TOVEK_LOCAL_ENDPOINT = "http://localhost:16385/decompile";
 export const TOVEK_FLAGS = {
   dontReuseVar: "DONT_REUSE_VAR",
   compactStyle: "COMPACT_STYLE",

@@ -7,6 +7,7 @@ local Concurrency = require("../connector-src/mapping/concurrency")
 local JobStatus = require("../connector-src/mapping/job-status")
 local FailedResync = require("../connector-src/mapping/failed-resync")
 local DecompilerClientFactory = require("../connector-src/decompiler/client")
+local AutoRejoin = require("../connector-src/utils/auto-rejoin")
 
 local state = ScriptMappingState.new()
 state.configuredWorkers = 24
@@ -238,5 +239,79 @@ table.remove(scheduled, 1)()
 assert(pool.ActiveWorkers == 1 and #scheduled == 1, "new work starts only after stale work releases capacity")
 table.remove(scheduled, 1)()
 assert(pool.ActiveWorkers == 0 and ran[1] == "new" and ran[2] == nil)
+
+local function makeSignal()
+    local listeners = {}
+    return {
+        Connect = function(_, fn)
+            table.insert(listeners, fn)
+            return {
+                Disconnect = function()
+                    for i = #listeners, 1, -1 do
+                        if listeners[i] == fn then
+                            table.remove(listeners, i)
+                        end
+                    end
+                end,
+            }
+        end,
+        Fire = function(_, ...)
+            for _, fn in ipairs(table.clone(listeners)) do
+                fn(...)
+            end
+        end,
+    }
+end
+
+local queuedScripts = {}
+local teleportCalls = {}
+local fakeEnv = {}
+local fakeClock = 0
+local errorChangedSignal = makeSignal()
+local initFailedSignal = makeSignal()
+local fakeTaskSync = {
+    spawn = function(fn)
+        fn()
+    end,
+    wait = function(dt)
+        fakeClock += (dt or 0)
+    end,
+}
+local fakeTeleportService = {
+    TeleportInitFailed = initFailedSignal,
+    Teleport = function(_, placeId, player)
+        table.insert(teleportCalls, { method = "Teleport", placeId = placeId, player = player })
+    end,
+    TeleportToPlaceInstance = function(_, placeId, jobId, player)
+        table.insert(teleportCalls, { method = "TeleportToPlaceInstance", placeId = placeId, jobId = jobId, player = player })
+    end,
+}
+local autoRejoin = AutoRejoin.new({
+    TeleportService = fakeTeleportService,
+    GuiService = { ErrorMessageChanged = errorChangedSignal },
+    Players = { LocalPlayer = { Name = "Tester" } },
+    Game = { PlaceId = 12345, JobId = "job-1" },
+    TaskLibrary = fakeTaskSync,
+    Clock = function() return fakeClock end,
+    GetGenv = function() return fakeEnv end,
+    QueueOnTeleport = function(code) table.insert(queuedScripts, code) end,
+    BridgeURL = "ws://localhost:16384/",
+    DefaultKickDelay = 0,
+    InitFailWindow = 0,
+})
+assert(autoRejoin.getAutoRejoin() == true, "autoRejoin should default to enabled")
+errorChangedSignal:Fire("You were kicked | CODE BAC-101910")
+assert(#queuedScripts == 1, "kick must queue connector reload")
+assert(string.find(queuedScripts[1], "http://localhost:16384/script.luau", 1, true) ~= nil, "queued script must normalize ws:// to http://")
+assert(#teleportCalls == 1 and teleportCalls[1].method == "Teleport" and teleportCalls[1].placeId == 12345, "kick must rejoin fresh server")
+
+autoRejoin.setAutoRejoin(false)
+assert(autoRejoin.getAutoRejoin() == false and fakeEnv.MCP_AutoRejoin == false)
+errorChangedSignal:Fire("Second kick while disabled")
+assert(#teleportCalls == 1, "disabled autoRejoin must not teleport on kick")
+
+local okManual = autoRejoin.triggerRejoin({ sameServer = true, delaySeconds = 0 })
+assert(okManual == true and #teleportCalls == 2 and teleportCalls[2].method == "TeleportToPlaceInstance" and teleportCalls[2].jobId == "job-1")
+autoRejoin.destroy()
 
 print("connector module lifecycle tests passed")
