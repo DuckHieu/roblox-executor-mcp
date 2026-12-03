@@ -44,7 +44,7 @@ Ngoài toàn bộ tính năng chuẩn của Roblox Executor MCP Server, bản n�
    - Lỗi từ chối riêng lẻ theo từng script (`HTTP 400/422`, `unsupported bytecode`, `cmpproto`, `newclass`) chỉ fallback script đó sang provider kế tiếp, không làm cooldown toàn server Tovek/Fission trong 60 giây.
 3. **Đóng gói sẵn trọn bộ 2 AI Skills trong [`skills/`](skills/)**:
    - [`skills/roblox-mcp/`](skills/roblox-mcp/SKILL.md): Quy chuẩn chọn tool MCP tối ưu, tránh quét thừa và tuân thủ runtime pattern.
-   - [`skills/luaskill/`](skills/luaskill/SKILL.md): Bộ kiến thức kỹ thuật Lua / Luau / Roblox chuyên sâu (Module A–L) kèm playbook xử lý `BAC / Error Code 267` có điều kiện tại [`skills/luaskill/README.md`](skills/luaskill/README.md).
+   - [`skills/luaskill/`](skills/luaskill/SKILL.md): Bộ kiến thức kỹ thuật Lua / Luau / Roblox chuyên sâu (Module A–M, gồm Production Resilience Patterns và playbook xử lý `BAC / Error Code 267` có điều kiện tại [`skills/luaskill/README.md`](skills/luaskill/README.md)).
 
 ---
 
@@ -305,12 +305,13 @@ Hướng dẫn AI sử dụng MCP tiết kiệm context và chính xác:
   - [`skills/roblox-mcp/references/bad-practices.md`](skills/roblox-mcp/references/bad-practices.md)
 
 ### 2. `skills/luaskill`
-Bộ kỹ năng kỹ thuật Lua / Luau / Roblox toàn diện ([`skills/luaskill/SKILL.md`](skills/luaskill/SKILL.md)), chia thành 12 module:
+Bộ kỹ năng kỹ thuật Lua / Luau / Roblox toàn diện ([`skills/luaskill/SKILL.md`](skills/luaskill/SKILL.md)), chia thành 13 module:
 - **Module A–C**: Lua/Luau VM internals, Upvalues, Deep Metatable Engineering, Coroutine & Async patterns.
 - **Module D–F**: Roblox Advanced Patterns (ECS, DataStore, Networking), Obfuscation & Deobfuscation, Executor Internals.
 - **Module G–I**: Tham chiếu MCP Tools đầy đủ, Research Engine, Performance & Memory Profiling.
 - **Module J–K**: Pipeline Reverse Engineering & Production Boilerplates.
 - **Module L & [`skills/luaskill/README.md`](skills/luaskill/README.md)**: Playbook xử lý chống kick **BAC Anti-Cheat (`Error Code 267`)** — *chỉ kích hoạt có điều kiện khi game thực sự dùng BAC*.
+- **Module M**: Production Architecture & Resilience Patterns (Thread Identity context manager, Deadline-bounded `InvokeServer` + chống double-spend, Frame-budgeted coroutine scheduler & conflict relinquishment, Sentinel upvalue route discovery, Metatable expiring latch, `runId`/`JobId` + Generation cancellation & supervisor, Neutral vs Hard backoff, 360° raycast sweep, multipart PNG webhook, log dedup, headless anti-tamper UI).
 
 ---
 

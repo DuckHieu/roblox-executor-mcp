@@ -4,8 +4,9 @@ description: >-
   Advanced Lua, Luau, and Roblox engineering skill. Activate across any workspace
   whenever writing, editing, debugging, optimizing, or reverse-engineering Lua/Luau
   or Roblox scripts (VM internals, upvalues, metatables, coroutines, ECS, DataStore,
-  obfuscation/deobfuscation, performance/memory profiling, executor APIs, and
-  conditional BAC Error Code 267 troubleshooting in README.md only when BAC is present).
+  obfuscation/deobfuscation, performance/memory profiling, executor APIs, production
+  resilience patterns, and conditional BAC Error Code 267 troubleshooting in README.md
+  only when BAC is present).
 triggers:
   - lua
   - luau
@@ -1527,6 +1528,395 @@ a >> n            -- right shift
 3. **Không bật `remote-spy` (Cobalt / `__namecall` hook) khi test live chống kick:** Hook metatable tự kích hoạt kick. Trace bằng `writefile`/`appendfile` + watcher `CoreGui.RobloxPromptGui.promptOverlay.ErrorPrompt`.
 4. **Không `setreadonly` / ghi đè module game:** Giữ nguyên bảng readonly, chỉ đọc state nội bộ read-only (`debug.getupvalue`) và đồng bộ timing theo `RunService.Heartbeat` / `workspace:GetServerTimeNow()`.
 5. **Soak-test tối thiểu 65–90s + lưu file UTF-8 không BOM:** Kick BAC có thể trễ gần 1 phút; UTF-8 BOM (`EF BB BF`) làm `execute-file` lỗi `loadstring`. Chi tiết probe và code mẫu nằm trong [README.md](./README.md).
+
+---
+
+## MODULE M — PRODUCTION ARCHITECTURE & RESILIENCE PATTERNS
+
+> Các mẫu thiết kế Luau/Roblox cấp production để script chạy ổn định dài giờ, đa executor, không đứng frame, không treo `InvokeServer`, không trùng vòng lặp khi inject lại.
+
+### M.1 Thread Identity Context Manager (`withIdentity` / `asGame` / `asUi`)
+
+Nhiều module nội bộ của game (`require` module game, gọi `UIManager`, loader nội bộ) yêu cầu thread identity `2` (game), trong khi gắn UI vào `CoreGui` cần identity `8` (executor). Luôn chuẩn hóa alias đa executor, dùng weak-key table nhớ identity theo coroutine nếu thiếu getter, và khôi phục identity bằng `xpcall` + `table.pack` (bảo toàn cả `nil` giữa tuple):
+
+```lua
+local function firstFn(...)
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if type(v) == "function" then return v end
+    end
+    return nil
+end
+
+local rawGetId = firstFn(get_thread_identity, getthreadidentity, getidentity, getthreadcontext, syn and syn.get_thread_identity)
+local rawSetId = firstFn(set_thread_identity, setthreadidentity, setidentity, setthreadcontext, syn and syn.set_thread_identity)
+local knownIdentity = setmetatable({}, { __mode = "k" })
+
+local Compat = { GAME_IDENTITY = 2 }
+
+function Compat.identity()
+    if not rawGetId then return knownIdentity[coroutine.running()] end
+    local ok, v = pcall(rawGetId)
+    return (ok and type(v) == "number") and v or nil
+end
+
+Compat.baseIdentity = Compat.identity()
+Compat.UI_IDENTITY = (Compat.baseIdentity and Compat.baseIdentity > 2) and Compat.baseIdentity or 8
+
+function Compat.setIdentity(n)
+    if not rawSetId or not pcall(rawSetId, n) then return false end
+    if not rawGetId then
+        knownIdentity[coroutine.running()] = n
+        return true
+    end
+    local now = Compat.identity()
+    return now == nil or now == n
+end
+
+function Compat.withIdentity(n, fn, ...)
+    local before = Compat.identity()
+    if before == n or not rawSetId or not Compat.setIdentity(n) then
+        return fn(...)
+    end
+    local packed = table.pack(xpcall(fn, debug.traceback, ...))
+    if before ~= nil then Compat.setIdentity(before) end
+    if not packed[1] then error(packed[2], 0) end
+    return table.unpack(packed, 2, packed.n)
+end
+
+function Compat.asGame(fn, ...) return Compat.withIdentity(Compat.GAME_IDENTITY, fn, ...) end
+function Compat.asUi(fn, ...)   return Compat.withIdentity(Compat.UI_IDENTITY, fn, ...) end
+```
+
+### M.2 Deadline-Bounded `InvokeServer` & Non-Idempotent Guard
+
+`RemoteFunction:InvokeServer` không có timeout native — nếu server bỏ qua hoặc lag, coroutine sẽ treo vĩnh viễn. Giải pháp: yield caller + hẹn giờ `task.delay` đánh thức, đồng thời khóa `abandoned[guardKey]` cho route không idempotent (mua đồ, fusion, trade) và phân biệt rõ lỗi chưa gửi (`WasSent == false`) với lỗi timeout sau khi đã gửi:
+
+```lua
+local ABANDON_TTL = 60
+local IDEMPOTENT = { ["Equip"] = true, ["Unequip"] = true }
+local abandoned = {}
+local inflightByThread = setmetatable({}, { __mode = "k" })
+
+local function wasSent(ok, reason)
+    if ok then return true end
+    local s = tostring(reason)
+    return not (
+        string.find(s, "remote_not_found:", 1, true) == 1
+        or string.find(s, "remote_type:", 1, true) == 1
+        or string.find(s, "invoke_in_flight:", 1, true) == 1
+    )
+end
+
+local function invokeWithDeadline(remote, name, seconds, guardKey, ...)
+    if not remote then return false, "remote_not_found:" .. tostring(name) end
+    if not remote:IsA("RemoteFunction") then
+        return false, string.format("remote_type:%s:%s", tostring(name), remote.ClassName)
+    end
+    local key = (guardKey == false) and nil or (guardKey or (not IDEMPOTENT[name] and name or nil))
+    if key and abandoned[key] then
+        if os.clock() - abandoned[key] < ABANDON_TTL then
+            return false, "invoke_in_flight:" .. name
+        end
+        abandoned[key] = nil
+    end
+
+    local caller = coroutine.running()
+    local args = table.pack(...)
+    local state = { done = false, timedOut = false, waiting = false, stamp = nil }
+    local packed
+    if key then inflightByThread[caller] = { key = key, state = state } end
+
+    local function wake()
+        if state.waiting and coroutine.status(caller) == "suspended" then
+            state.waiting = false
+            task.spawn(caller)
+        end
+    end
+
+    task.spawn(function()
+        local res = table.pack(pcall(remote.InvokeServer, remote, table.unpack(args, 1, args.n)))
+        if state.timedOut then
+            if key and abandoned[key] == state.stamp then abandoned[key] = nil end
+            return
+        end
+        packed = res
+        state.done = true
+        wake()
+    end)
+
+    if not state.done then
+        local timer = task.delay(math.max(0.1, seconds or 10), function()
+            if state.done then return end
+            task.wait()
+            if state.done then return end
+            state.timedOut, state.stamp = true, os.clock()
+            if key then abandoned[key] = state.stamp end
+            wake()
+        end)
+        state.waiting = true
+        coroutine.yield()
+        state.waiting = false
+        if not state.timedOut then pcall(task.cancel, timer) end
+    end
+    inflightByThread[caller] = nil
+
+    if state.timedOut then return false, "invoke_timeout:" .. name end
+    if not packed or not packed[1] then return false, tostring(packed and packed[2]) end
+    return true, table.unpack(packed, 2, packed.n)
+end
+
+-- Gọi hàm này trước khi task.cancel(thread) để nhả lock in-flight sạch sẽ:
+local function releaseInflight(thread)
+    local entry = thread and inflightByThread[thread]
+    if entry and abandoned[entry.key] == entry.state.stamp then
+        abandoned[entry.key] = nil
+    end
+    if thread then inflightByThread[thread] = nil end
+end
+```
+
+### M.3 Frame-Budgeted Coroutine Scheduler & Reversible Property Ownership
+
+Khi quét/tối ưu hàng nghìn Instance trong `Workspace` (FPS boost, ẩn map/part):
+- **Không** gọi `GetDescendants()` quét 1 phát trong 1 frame → dùng **explicit stack** trong coroutine, resume trên `Heartbeat` theo ngân sách kép `maxStepsPerFrame` **và** `maxFrameSeconds` (vd `0.002s`), mỗi bước `coroutine.yield()`.
+- **Conflict Relinquishment**: Lưu `{ original, applied }` cho mỗi `(instance, prop)`. Nếu đọc lại thấy `current ~= prior.applied` (tức game đã tự ghi đè lại property đó) → đánh dấu vào bảng weak-key `relinquished[instance][prop] = true` và ngừng tranh chấp.
+- **Ẩn/tháo an toàn & hoàn tác sạch**: Ưu tiên `LocalTransparencyModifier = 1` thay vì sửa `Transparency`; dùng `gethiddenproperty`/`sethiddenproperty` làm fallback; khi tạm detach dùng sentinel `DETACHED = {}` cho `Parent = nil` và bỏ qua lỗi `"is locked, current parent: NULL"` lúc restore.
+
+```lua
+local DETACHED = {}
+local saved, relinquished = {}, setmetatable({}, { __mode = "k" })
+
+local function readProp(inst, prop)
+    local ok, v = pcall(function() return inst[prop] end)
+    if not ok and type(gethiddenproperty) == "function" then
+        ok, v = pcall(gethiddenproperty, inst, prop)
+    end
+    return ok, v
+end
+
+local function writeProp(inst, prop, val)
+    local real = (val == DETACHED) and nil or val
+    local ok, err = pcall(function() inst[prop] = real end)
+    if not ok and type(sethiddenproperty) == "function" then
+        ok, err = pcall(sethiddenproperty, inst, prop, real)
+    end
+    return ok, err
+end
+
+local function setManaged(inst, prop, val)
+    if relinquished[inst] and relinquished[inst][prop] then return false end
+    local ok, cur = readProp(inst, prop)
+    local props = saved[inst]
+    local prior = props and props[prop]
+    if prior and ok and cur ~= prior.applied then
+        -- Game reclaimed ownership -> relinquish instead of fighting it
+        relinquished[inst] = relinquished[inst] or {}
+        relinquished[inst][prop] = true
+        props[prop] = nil
+        if next(props) == nil then saved[inst] = nil end
+        return false
+    end
+    if ok and cur ~= val and writeProp(inst, prop, val) then
+        props = props or {}
+        props[prop] = { original = prior and prior.original or cur, applied = val }
+        saved[inst] = props
+        return true
+    end
+    return false
+end
+
+-- Time-sliced traversal (chạy từng lát trên RunService.Heartbeat):
+local function makeScanner(roots, applyFn)
+    return coroutine.create(function()
+        local stack = table.clone(roots)
+        while #stack > 0 do
+            local obj = table.remove(stack)
+            if obj.Parent or obj == workspace or obj == game:GetService("Lighting") then
+                applyFn(obj)
+                for _, ch in ipairs(obj:GetChildren()) do
+                    stack[#stack + 1] = ch
+                end
+            end
+            coroutine.yield()
+        end
+    end)
+end
+
+local function stepWorker(worker, maxSteps, maxSeconds)
+    local start, count = os.clock(), 0
+    while worker and count < maxSteps and (os.clock() - start) < maxSeconds do
+        local ok, err = coroutine.resume(worker)
+        if not ok then error(err, 0) end
+        count += 1
+        if coroutine.status(worker) == "dead" then return nil end
+    end
+    return worker
+end
+```
+
+### M.4 Sentinel-Based Upvalue Route Discovery & Self-Healing Cache
+
+Khi game đổi tên/hash các `RemoteEvent`/`RemoteFunction` và giữ map thật trong upvalue của router: **không hardcode index** (`getupvalue(fn, 3)` rất dễ vỡ sau update). Duyệt DFS có giới hạn độ sâu `depth`, chống vòng lặp bằng `seen[fn]`, nhận diện bảng map bằng **Sentinel Matching** (≥ 2 tên route chuẩn trỏ tới `Instance` remote), cache lại và cho phép `rediscover()` có cooldown nếu remote bị recreate:
+
+```lua
+local function isRemote(v)
+    return typeof(v) == "Instance"
+        and (v:IsA("RemoteEvent") or v:IsA("RemoteFunction") or v:IsA("UnreliableRemoteEvent"))
+end
+
+local function looksLikeRouteMap(tbl, sentinels, minHits)
+    local hits = 0
+    for _, key in ipairs(sentinels) do
+        local ok, v = pcall(rawget, tbl, key)
+        if ok and isRemote(v) then
+            hits += 1
+            if hits >= (minHits or 2) then return true end
+        end
+    end
+    return false
+end
+
+local function scanUpvaluesForMap(fn, sentinels, seen, depth)
+    if type(fn) ~= "function" or seen[fn] then return nil end
+    seen[fn] = true
+    local nested = {}
+    for i = 1, 40 do
+        local ok, v = pcall(debug.getupvalue, fn, i)
+        if not ok then break end
+        if type(v) == "table" and looksLikeRouteMap(v, sentinels, 2) then
+            return v
+        elseif type(v) == "function" and depth > 0 then
+            nested[#nested + 1] = v
+        end
+    end
+    for _, inner in ipairs(nested) do
+        local found = scanUpvaluesForMap(inner, sentinels, seen, depth - 1)
+        if found then return found end
+    end
+    return nil
+end
+```
+
+### M.5 Expiring Latch (Zero-Timer Metatable TTL Cache)
+
+Bảng boolean tự hết hạn sau `ttl` giây bằng `__index` / `__newindex` — chống spam mua đồ, spam remote hoặc trùng request mà không cần spawn timer hay dọn rác thủ công:
+
+```lua
+local function expiringLatch(ttl)
+    local store = {}
+    return setmetatable({}, {
+        __index = function(_, key)
+            local at = store[key]
+            if at ~= nil and (os.clock() - at) < ttl then
+                return true
+            end
+            return nil
+        end,
+        __newindex = function(_, key, value)
+            store[key] = value and os.clock() or nil
+        end,
+    })
+end
+
+-- Usage:
+local pendingBuy = expiringLatch(60)
+if not pendingBuy["apple"] then
+    pendingBuy["apple"] = true
+    -- buy("apple")
+end
+```
+
+### M.6 Single-Instance Lifecycle (`runId` / `JobId`), Generation Cancellation & Supervisor
+
+Chống "zombie loops" khi re-execute hoặc teleport đổi server:
+1. **Session & Run Guard**: Lưu `getgenv().MyJobId = game.JobId` và `getgenv().MyRunId = tick()`. Khi `JobId` đổi → quét sạch UI/state cũ; mọi loop/connection đều kiểm tra `Alive() == (getgenv().MyRunId == myRunId)`.
+2. **Generation / Epoch Cancellation**: Mỗi controller giữ `_generation` (tăng khi `Stop()`) và `_epoch` (tăng khi `ForceReset()`). Mọi bước async kiểm tra `generation == self._generation` trước và sau mỗi lệnh yield; nếu lệch thì thoát sạch không ghi state bẩn.
+3. **Supervisor Watchdog & Degraded Mode**: Một vòng giám sát kiểm tra `HasPendingWork()` và `steps`: nếu pending treo quá ngưỡng (vd `30s`) → gọi `Abandon()` (`task.cancel` + `ForceReset` + `releaseInflight`); nếu 1 subsystem phụ lỗi liên tiếp (vd không vào được nhà) → chuyển trạng thái `degraded` để vẫn chạy phần việc còn lại thay vì dừng hẳn.
+
+```lua
+local genv = getgenv and getgenv() or _G
+if genv.MyJobId ~= game.JobId then
+    -- Dọn sạch UI/state còn sót từ server cũ
+    genv.MyLoaded = nil
+end
+genv.MyJobId = game.JobId
+local myRunId = tick()
+genv.MyRunId = myRunId
+local function Alive() return genv.MyRunId == myRunId end
+
+-- Pattern Generation Cancellation trong Controller:
+function Controller:Stop()
+    self.running = false
+    self._generation += 1
+end
+
+function Controller:ForceReset()
+    self._generation += 1
+    self._epoch += 1
+    if self._pending and self._pending.thread and coroutine.status(self._pending.thread) ~= "dead" then
+        releaseInflight(self._pending.thread)
+        pcall(task.cancel, self._pending.thread)
+    end
+    self._pending = nil
+    self.busy = false
+end
+```
+
+### M.7 Neutral vs Hard Failure Backoff & Affinity Scheduling
+
+Khi lập lịch lặp cho nhiều tác vụ:
+- **Tách loại lỗi**:
+  - *Neutral failure* (`cancelled`, `occupied`, `invoke_in_flight`, `character_changed`) → retry ngắn cố định (vd `10s`), chỉ phạt nhẹ ưu tiên sau ≥ 2 lần liên tiếp.
+  - *Hard failure* (rejected, timeout, missing) → **exponential backoff** `math.min(120, baseDelay * 3 ^ (fails - 1))`, xóa ngay khi chạy thành công.
+  - **Prune định kỳ** (vd mỗi `60s`, quên key quá `600s`) để map `retryAt`/`failCount` không phình RAM khi chạy 24/7.
+- **Affinity & Overlap**: Cộng thưởng điểm ưu tiên cho tác vụ cùng vị trí hiện tại (`score -= 100`) để giảm teleport; chạy song song tác vụ nhẹ (companion) trong lúc đang đứng đợi tác vụ theo thời gian tại cùng địa điểm, kèm strike counter tự tắt companion nếu lỗi liên tiếp.
+
+### M.8 Field-Tested Roblox Utilities
+
+1. **360° Raycast Clearance Sweep** (chọn hướng thoáng nhất trước khi ném đồ / dash / spawn vật thể):
+   ```lua
+   local function findClearestYaw(root, excludeList, range)
+       local params = RaycastParams.new()
+       params.FilterType = Enum.RaycastFilterType.Exclude
+       params.FilterDescendantsInstances = excludeList
+       params.RespectCanCollide = true
+       local spread = { -35, -17.5, 0, 17.5, 35 }
+       local origin = root.Position
+       local _, baseYaw = root.CFrame:ToOrientation()
+       baseYaw = math.deg(baseYaw)
+       local function clearance(yaw)
+           local best = range
+           for _, off in ipairs(spread) do
+               local dir = CFrame.Angles(0, math.rad(yaw + off), 0).LookVector * range
+               local hit = workspace:Raycast(origin, dir, params)
+               if hit and hit.Distance < best then best = hit.Distance end
+           end
+           return best
+       end
+       local bestYaw, bestDist = baseYaw, clearance(baseYaw)
+       for step = 1, 15 do
+           if bestDist >= range then break end
+           local yaw = baseYaw + step * 22.5
+           local d = clearance(yaw)
+           if d > bestDist then bestYaw, bestDist = yaw, d end
+       end
+       return bestYaw, bestDist
+   end
+   ```
+
+2. **Discord Webhook `multipart/form-data` kèm PNG từ Roblox Thumbnail API** (không lo link CDN chết):
+   - Fetch `https://thumbnails.roblox.com/v1/assets?assetIds=<id>&size=420x420&format=Png` → kiểm tra `body.data[1].state == "Completed"` → tải `imageUrl` → verify magic bytes `png:sub(1, 4) == "\137PNG"`.
+   - Đóng gói `Content-Type: multipart/form-data; boundary=<B>` gồm 2 part: `name="payload_json"` (embed đặt `thumbnail = { url = "attachment://icon.png" }`) và `name="files[0]"; filename="icon.png"` (`Content-Type: image/png`).
+
+3. **Log Rate-Limiter (`logEvery`) & Deduplication Ring Buffer**:
+   - Dùng `lastLogAt[key]` + `os.clock()` để chặn spam log/webhook theo chu kỳ `seconds`.
+   - Gom log trùng trong cửa sổ `60s` bằng cách tăng `entry.count += 1` thay vì nhét thêm dòng, giới hạn ring buffer `MAX_LINES = 200`.
+
+4. **Headless Low-CPU Overlay & Anti-Tamper**:
+   - Dùng `cloneref(service)`, ưu tiên parent `gethui()` → `CoreGui` → `PlayerGui` (test bằng probe `ScreenGui` nhỏ trước khi cache).
+   - Khi chạy farm headless đa acc: gọi `RunService:Set3dRenderingEnabled(false)` (luôn nhớ bật lại `true` trong `Destroy()`), dùng `UIScale` tự co giãn theo `AbsoluteSize`, và kiểm tra định kỳ `0.5s` nếu UI bị gỡ/ẩn/hạ `DisplayOrder` thì `rebuild()`.
+   - *Lưu ý:* Không hardcode webhook ẩn hay `VirtualUser` nếu target là game dùng BAC (xem Module L).
 
 ---
 
