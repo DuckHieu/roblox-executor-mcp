@@ -2854,7 +2854,6 @@ return AutoRejoin
         local function __modImpl()
 return function(context, Bridge)
 local LogService = context.LogService
-local AutoRejoin = context.AutoRejoin
 
     Bridge:BindToType("execute", function(data)
         task.defer(function()
@@ -2942,35 +2941,6 @@ local AutoRejoin = context.AutoRejoin
         local dataOutput = table.pack(loadstring(data.source)())
 
         return dataOutput
-    end)
-
-    Bridge:BindToType("rejoin-game", function(data)
-        assert(AutoRejoin ~= nil, "AutoRejoin module is not available.")
-        local action = type(data) == "table" and data.action or "rejoin"
-        if action == "status" then
-            return AutoRejoin.getStatus()
-        elseif action == "enable" then
-            AutoRejoin.setAutoRejoin(true)
-            return AutoRejoin.getStatus()
-        elseif action == "disable" then
-            AutoRejoin.setAutoRejoin(false)
-            return AutoRejoin.getStatus()
-        elseif action == "rejoin" then
-            local sameServer = type(data) == "table" and data.sameServer == true
-            local delaySeconds = type(data) == "table" and tonumber(data.delaySeconds) or nil
-            local started, reason = AutoRejoin.triggerRejoin({
-                reason = "Manual MCP rejoin-game",
-                sameServer = sameServer,
-                delaySeconds = delaySeconds or 0.5,
-            })
-            assert(started, reason or "Failed to start rejoin.")
-            return {
-                status = "rejoining",
-                sameServer = sameServer,
-                autoRejoin = AutoRejoin.getAutoRejoin(),
-            }
-        end
-        error("Unknown rejoin-game action: " .. tostring(action))
     end)
 end
 
@@ -4084,6 +4054,5 @@ __MCP_CONNECTOR_MODULES.m20()({
     MarketplaceService = MarketplaceService,
     RobloxReplicatedStorage = RobloxReplicatedStorage,
     VirtualInputManager = VirtualInputManager,
-    AutoRejoin = AutoRejoin,
     LuaEncode = LuaEncode,
 })

@@ -315,6 +315,5 @@ require("./bridge/runtime")({
     MarketplaceService = MarketplaceService,
     RobloxReplicatedStorage = RobloxReplicatedStorage,
     VirtualInputManager = VirtualInputManager,
-    AutoRejoin = AutoRejoin,
     LuaEncode = LuaEncode,
 })

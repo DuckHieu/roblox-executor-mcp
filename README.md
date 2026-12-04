@@ -20,8 +20,8 @@ MCP Server cho phép AI Agent (Antigravity, Claude Code, Cursor, Codex CLI, Wind
   - [Bước 3: Cài đặt 2 Skills (`roblox-mcp` + `luaskill`)](#bước-3-cài-đặt-2-skills-roblox-mcp--luaskill)
   - [Bước 4: Kết nối từ Roblox Executor](#bước-4-kết-nối-từ-roblox-executor)
   - [Bước 5: Mở Web Dashboard](#bước-5-mở-web-dashboard)
-- [Danh sách đầy đủ 18 MCP Tools](#danh-sách-đầy-đủ-18-mcp-tools)
-- [Cách dùng Multi-Client & `rejoin-game`](#cách-dùng-multi-client--rejoin-game)
+- [Danh sách đầy đủ 17 MCP Tools](#danh-sách-đầy-đủ-17-mcp-tools)
+- [Cách dùng Multi-Client](#cách-dùng-multi-client)
 - [Tổng quan bộ Skills đi kèm](#tổng-quan-bộ-skills-đi-kèm)
 - [Các lệnh phát triển & kiểm thử](#các-lệnh-phát-triển--kiểm-thử)
 - [Cấu trúc thư mục](#cấu-trúc-thư-mục)
@@ -34,10 +34,9 @@ MCP Server cho phép AI Agent (Antigravity, Claude Code, Cursor, Codex CLI, Wind
 
 Ngoài toàn bộ tính năng chuẩn của Roblox Executor MCP Server, bản này tích hợp thêm:
 
-1. **Tool `rejoin-game` & Auto-Rejoin tích hợp sẵn trong Connector** ([`src/tools/impl/clients/rejoin-game.ts`](src/tools/impl/clients/rejoin-game.ts), [`connector-src/utils/auto-rejoin.luau`](connector-src/utils/auto-rejoin.luau)):
+1. **Auto-Rejoin tích hợp sẵn trong Connector** ([`connector-src/utils/auto-rejoin.luau`](connector-src/utils/auto-rejoin.luau)):
    - Tự theo dõi `GuiService.ErrorMessageChanged` và `RobloxPromptGui.ErrorPrompt` để tự động rejoin khi bị kick hoặc mất kết nối (mặc định bật, tắt bằng `getgenv().MCP_AutoRejoin = false`).
    - Tự gọi `queue_on_teleport` để nạp lại connector MCP sau khi teleport xong.
-   - Hỗ trợ gọi chủ động qua MCP tool `rejoin-game` với các chế độ `rejoin`, `enable`, `disable`, `status`, chọn server mới hoặc `sameServer`, và `delaySeconds`.
 2. **Cải tiến Local Decompiler (Tovek / Fission)** ([`src/decompiler/run.ts`](src/decompiler/run.ts), [`src/decompiler/health.ts`](src/decompiler/health.ts), [`src/decompiler/settings.ts`](src/decompiler/settings.ts)):
    - Tovek dùng cổng mặc định `16385` (`http://localhost:16385/decompile`) và truyền `--port` linh hoạt, tránh xung đột cổng `3000` với Shiny.
    - Ưu tiên gửi binary trực tiếp qua `/decompile/raw` (`application/octet-stream`, tối đa 16 MiB, bỏ overhead base64) và tự fallback sang `/decompile` nếu gặp `404`.
@@ -198,16 +197,15 @@ Dashboard cho phép:
 
 ---
 
-## Danh sách đầy đủ 18 MCP Tools
+## Danh sách đầy đủ 17 MCP Tools
 
 Toàn bộ tool được đăng ký tại [`src/tools/index.ts`](src/tools/index.ts):
 
-### 1. Quản lý Client & Rejoin
+### 1. Quản lý Client
 | Tool | Chức năng |
 | --- | --- |
 | `list-clients` | Liệt kê tất cả Roblox client đang kết nối kèm `clientId`, game, player, trạng thái. |
 | `set-active-client` | Chọn client mặc định cho phiên MCP hiện tại. |
-| `rejoin-game` | Rejoin game thủ công (`action="rejoin"`) hoặc bật/tắt/kiểm tra Auto-Rejoin (`enable`, `disable`, `status`). |
 
 ### 2. Thực thi mã Luau
 | Tool | Chức năng |
@@ -246,7 +244,7 @@ Toàn bộ tool được đăng ký tại [`src/tools/index.ts`](src/tools/index
 
 ---
 
-## Cách dùng Multi-Client & `rejoin-game`
+## Cách dùng Multi-Client
 
 ### Chọn mục tiêu khi mở nhiều acc Roblox cùng lúc
 
@@ -266,29 +264,6 @@ Toàn bộ tool được đăng ký tại [`src/tools/index.ts`](src/tools/index
 - Nếu `clientId` không tồn tại hoặc đã ngắt kết nối, server báo lỗi thay vì tự nhảy sang client khác.
 - Các tool cửa sổ OS (`list-roblox-windows`, `screenshot-window`) nhận `pid` thay vì `clientId`.
 - Giới hạn request MCP HTTP: tối đa `1 MiB` và `10,000` phần tử mảng/key object.
-
-### Ví dụ gọi `rejoin-game`
-
-Rejoin sang server mới sau `0.5` giây:
-
-```json
-{
-  "name": "rejoin-game",
-  "arguments": {
-    "action": "rejoin",
-    "sameServer": false,
-    "delaySeconds": 0.5
-  }
-}
-```
-
-Kiểm tra hoặc tắt/bật Auto-Rejoin khi bị kick:
-
-```json
-{ "name": "rejoin-game", "arguments": { "action": "status" } }
-{ "name": "rejoin-game", "arguments": { "action": "disable" } }
-{ "name": "rejoin-game", "arguments": { "action": "enable" } }
-```
 
 ---
 
@@ -339,13 +314,13 @@ roblox-executor-mcp/
 ├── adapter/                 # Mã nguồn Rust cho native stdio adapter (roblox-mcp-adapter)
 ├── connector-src/           # Mã nguồn Luau của connector phía Roblox
 │   ├── init.luau            # Entry point connector
-│   ├── bridge/handlers/     # Xử lý các lệnh MCP phía client (bao gồm rejoin-game)
+│   ├── bridge/handlers/     # Xử lý các lệnh MCP phía client
 │   └── utils/auto-rejoin.luau # Module tự động rejoin + queue_on_teleport
 ├── connector.luau           # Bản connector đã bundle sẵn bằng Darklua
 ├── src/                     # Mã nguồn TypeScript MCP server, HTTP API, Dashboard & Decompiler
 │   ├── decompiler/          # Tích hợp Tovek (16385), Fission (8080), Shiny (3000)
 │   ├── http/                # Web Dashboard & Bridge HTTP/WebSocket (port 16384)
-│   └── tools/impl/          # Toàn bộ 18 MCP tools
+│   └── tools/impl/          # Toàn bộ 17 MCP tools
 ├── skills/
 │   ├── roblox-mcp/          # Skill hướng dẫn dùng MCP tối ưu
 │   └── luaskill/            # Skill Lua / Luau / Roblox nâng cao + BAC playbook
